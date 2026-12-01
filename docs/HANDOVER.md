@@ -774,11 +774,38 @@ station + a profile -> per capita flow table for the Waste Water event).
 events / wet well levels; xlsx or csv; headers + ~5 rows pasted in chat, not uploaded: public repo); any flow meters
 or recent drawdown tests.
 
+### Pump run time calibration, phase 1 (built, NOT yet run in Pro)
+User decisions: "Combined labels are fine, keep one per node"; "Pump data is in hours per day"; "I would just like to
+be able to select a pump station from a drop down and type in a number for hours per day. Maybe that can be a
+separate tool". Told the user: daily hours fix the daily VOLUME (hours = daily inflow / pump rate, independent of the
+diurnal pattern, which only decides when the pumps run); daily data cannot calibrate the diurnal shape.
+- `calibration.py` (no arcpy): `catchments(gpkg)` — local catchment = reverse gravity BFS from each wet well
+  (overflow pipes and abandoned excluded; a split node stays with the first ps_id, warned), downstream station =
+  first other wet well reached from the discharge node (station's, else its rising main's), topological order
+  (cycles flagged CYCLE), L = node ADWF from `icm_export.build()` sub-catchments (same numbers as the export),
+  T = L + upstream T, modelled hours = 24 T / Q (Q = pump_rate_lps; NO_PUMP_RATE / RATE_FROM_CURVE_UNKNOWN;
+  OVER_CAPACITY). `calibrate()` — M = hours x Q / 24 (measured rate overrides Q), local measured = M - upstream M
+  (upstream without data -> modelled T, UPSTREAM_MODELLED), factor = local measured / L; flags NO_DATA,
+  NEGATIVE_LOCAL, NO_LOCAL_LOAD, FACTOR_OUT_OF_RANGE (0.6-1.5), HIGH_RUN_HOURS (>= 20 h). `node_factors()` for the
+  coming export step (leaves out FACTOR_OUT_OF_RANGE / HIGH_RUN_HOURS stations unless asked). Measured entries in
+  the attributes table `wwn_ps_run_hours` (ps_id PK, run_hours_per_day, pump_rate_lps, notes, entered_at); results
+  in the point table `wwn_ps_calibration` (layer "Pump station calibration", bands below 0.9 / 0.9-1.1 / above 1.1 /
+  flagged / no data). CSV / XLSX reader + template kept in the module, not used by any tool.
+- Tools (26): **Set Pump Run Hours** (Data): station dropdown (as Set Pump Station Data; pre-fills an existing
+  entry), run hours per day, optional measured pump rate / notes / remove; prints that station's line and refreshes
+  the layer. **Calibrate Pump Run Times** (Analysis): every station (entered or not), table + layer.
+- Tests: toolbox 391 (32 new, `tests/test_calibration.py`), shared core 234 + 1 skipped.
+- Next (phase 2, not built): apply the factors in Export To ICM — default offered to the user: scale population and
+  trade flow per station catchment (one Waste Water profile; uncalibrated values kept in wwn_ fields); alternative
+  one wastewater profile per station (per capita 180 x factor). No answer yet. Also open: measured pump rates
+  (flow meters / drawdown tests) — not answered; factors use the register design flow until entered.
+
 ### Where we stopped (next session starts here) — end of the 2026-12-01 (ccr-ab35c1de) session
 1. User installs the `wwnet-arcgis-update` artifact of this branch's tip (Update WWNet, Refresh toolbox), re-runs
    Calculate Existing Demand on EdenHillv12 (polygons on by default), checks the "Sub-catchment polygons" line and
    the Land use sub-catchments layer (labels), then Export To ICM + ODIC sub-catchment import from the polygon class
    (map wwn_label to a user text field): does ICM take the boundaries, multi-part ones included? Paste the
    "Sub-catchment boundaries" line and any ICM errors.
-2. Pump run time calibration: build once the user has described / pasted the run time data (one step at a time).
+2. Pump run time calibration: user installs, enters hours with Set Pump Run Hours for one station, checks the
+   line; then phase 2 (apply factors in Export To ICM) once the user picks scaling vs per-station profiles.
 3. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace).
