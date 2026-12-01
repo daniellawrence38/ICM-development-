@@ -1,11 +1,9 @@
-Branch: **`main`** (default; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` is merged into it by PR, section 15;
-the 2026-11-25 session's `ccr-153a547e-mtrc3t` before it, section 14). It was restarted from `ccr-7bd083b1-j0qlhq`
-(38f46e2), which holds BOTH earlier lines of work: the 2026-11-23/24 ArcGIS session (`ccr-54bf38a8-b92qd9`: pressure
-side, Export To ICM, Self Test, Update WWNet; sections 2-11) and the 2026-11-23 review session (schema v3 / toolbox
-UX; **section 12**), merged on 2026-11-24. All older branches (`ccr-7bd083b1-j0qlhq`, `ccr-54bf38a8-b92qd9`,
-`ccr-472a9a6a-he69zu`, `ccr-974cdaeb-c682le`) are contained in this one: continue here.
-**Start here: section 16 (gravity connectivity to outfalls, 2026-11-26, where we stopped), then 15 (existing demand
-from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and 11.**
+Branch: **`main`** (default; the 2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
+into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
+session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
+in `main`: continue there).
+**Start here: section 16 (gravity connectivity to outfalls, where we stopped), then 15 (existing demand from land
+use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and 11.**
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
 personal cloud environment `ICM-development-`, whose setup script builds `.venv` (pytest, pyflakes, maturin,
@@ -682,4 +680,39 @@ Trace (1bfed62, agent): phase 1 BFS without overflow pipes, phase 2 through them
 `sewers_overflow_only`, message line 2 "... reach an outfall ONLY through an overflow pipe ...", CSV kind
 `overflow_only`; per-outfall counts exclude overflow routes. Tells "3051 really is the only way out" (PS not
 connected) from "overflow just fewer links". Toolbox 345.
+
+### Where we stopped (next session starts here) — end of the 2026-12-01 session
+
+State: everything from `claude/icm-conduit-outfall-errors-hi5c7m` is merged into `main` (CI green on 02459eb).
+Python only (no Rust change since 38f46e2): install = `wwnet-arcgis-update` + Update WWNet + right-click toolbox >
+Refresh (parameters changed). The user's PC runs a build from 0139ca0 or later (EdenHillv12 was imported with the
+overflow handling); the two-phase trace (513f079) and the search-distance label (4cd8e01) are NOT yet installed.
+Tools: 24. Working style this session: Opus orchestrates, Sonnet / Haiku agents in worktrees (see "Agent work merged").
+
+Built this session (all tested here; real-data verified only where noted):
+- Export To ICM: connectivity trace + report (`wwn_outfall` / `wwn_connectivity` fields, `_ICM_connectivity.csv`,
+  dead ends / closed loops / false outfalls / nearest sewer / nearest unmatched pump station / overflow-only routes),
+  *Gravity sewers only* (wet wells -> Outfall, no pressure side, no overflow pipes), *Connectivity report only*
+  (seconds). Verified on EdenHill v8 / v9 / v12.
+- Import: IS stubs left out by default (IS-coded pipes connected at both ends kept), overflow pipes (MAINTYPE O / OS)
+  marked, self-loop sewers dropped, direction around segment joints independent of read order. Verified on v11 / v12.
+- Import Pressure Data: inlet with only overflow pipes leaving it still matches as the wet well; label fix.
+- Join Dangling Sewer Ends: never joins an end to anything upstream of it (no loops).
+
+Progress on EdenHill (gravity connectivity): v8 857 of 8,650 sewers with no outfall -> v9 238 -> v12 full export:
+every pump station with data reaches its rising main; remaining dead ends are 1-3 sewers each.
+
+Next (one step at a time):
+1. Ask for the **16 ICM errors** (validation window: message + object id) from the EdenHillv12 import, and the v12
+   **"3/4 Join dangling ends"** section: E346 / E656 / E1432 (1.8-3.0 m from a sewer) were joined in v9 but not in v12
+   -> check whether the new loop guard in `repair._plan` refuses them wrongly (v9 showed no loop at those joins).
+2. User installs 02459eb (or later) and re-runs Export To ICM on EdenHillv12 (report only is enough): line 2 says
+   whether 3051's 1,566 sewers reach an outfall ONLY through the overflow (their pump station not connected) or the
+   overflow route was just fewer links (then 3051 drains 0).
+3. Open / parked: 10 hanging rising main discharges `D_RM_*` (selection edge; connect manually or widen the
+   selection); 6 pump stations without SAP_ID (`WW_<numeric>`, not in the register); invert 0.000 placeholders
+   (520555594, 539402528, 540140206, 551218016 us; 165594283 ds) -> offered "treat exact 0.000 as missing", no answer;
+   INVERT_ABOVE_SURFACE run AF1180-AF1185 (surface or invert data); cycle J213 / Q6675 / T47 (SUSPECT_TEE, tee
+   542264882); overflow pipe inverts at the wet well must be at overflow level or ICM will route dry weather flow
+   down them (check in ICM); ICM Waste Water / Trade Waste events (section 15 item 1) still to set up.
 
