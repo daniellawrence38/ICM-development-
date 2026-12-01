@@ -1,4 +1,5 @@
-Branch: **`main`** (default; the 2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
+Branch: **`main`** (default; the 2026-12-01 UI session's `ccr-a97eeae9-zf207v` is merged into it by PR, section 17; the
+2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
@@ -745,15 +746,13 @@ then: "go ahead with it all and merge selection switches into one". Review findi
 - **Toolsets** (Pro sorts names, hence numbers): 1 Model (New, Add To Map), 2 Import (Import Network Data) with sub-toolset
   `2 Import\Single steps` (Import Sewer / Pressure / Pump Station Data), 3 Edit (Join Dangling Sewer Ends, Set Pump
   Station Data), 4 Loads (Calculate Existing Demand, Import Diurnal Profile, Assign Profile, Model Settings), 5 Analysis,
-  6 Results, 7 Export (Export To ICM), Calculators, Setup. **Unverified in Pro: the backslash sub-toolset** (if Pro
-  shows a toolset literally named "2 Import\Single steps", change `CAT_IMPORT_STEPS` to "2 Import").
+  6 Results, 7 Export (Export To ICM), Calculators, Setup. The backslash sub-toolset works in Pro (user, 2026-12-01).
 - **Labels** standardised (WWNet model; Add model layers to map / Add / refresh model layers on map; Show the ... layer on
   the map; Preview only (write nothing)) and long option labels shortened; the detail moved to hover help.
 - **Hover help** (Sonnet agent, reviewed): `wwnet_arcgis/tool_help.py` holds HELP for every parameter of 23 tools (Verify
   Setup has none); `package.py` writes `WWNet.<Class>.pyt.xml` (Python toolbox metadata, `dialogReference` per param,
-  `SyncOnce` TRUE) next to `WWNet.pyt` in both bundles. **Unverified in Pro** that Pro shows it (format as Pro writes it;
-  `param` has only `name` / `expression` attributes, Pro's sync should add the rest). Running from the repo folder has no
-  .pyt.xml (generated at packaging only).
+  `SyncOnce` TRUE) next to `WWNet.pyt` in both bundles. Shown in Pro (user, 2026-12-01); `param` carries only `name` /
+  `expression`, Pro's sync adds the rest. Running from the repo folder has no .pyt.xml (generated at packaging only).
 - A layer parameter given as a layer NAME (script / ModelBuilder text) now resolves to the map layer (`_map_layer`), so
   its selection and definition query apply.
 
@@ -763,7 +762,8 @@ on the layer, like Pro); `where_match` understands `(A) AND (B)` and `F = 'v'`.
 
 ### Where we stopped (next session starts here)
 
-Next (one step at a time): user installs the update (Update WWNet + Refresh), then (1) opens Import Network Data and
-confirms the toolsets, the sub-toolset, the layout and a hover help text; (2) with nothing selected in Gravity sewers,
-sees the warning on the selection switch; (3) runs Self Test. Then continue with section 16's list (16 ICM errors,
-E346 / E656 / E1432 joins, 3051 overflow-only route).
+User installed the update in Pro and checked the toolsets, layout, hover help and selection warning: "All looks good"
+(2026-12-01), then asked to merge into `main` (PR from `ccr-a97eeae9-zf207v`). So the backslash sub-toolset and the
+`.pyt.xml` hover help work in Pro. No Self Test report was pasted for this build.
+
+Next: continue with section 16's list (16 ICM errors, E346 / E656 / E1432 joins, 3051 overflow-only route).
