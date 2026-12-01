@@ -144,7 +144,7 @@ def pyt(fake_arcpy):
 
 def test_tool_parameters_and_execute(pyt, model, fake_arcpy):
     t = pyt.ImportPumpStationData()
-    assert t.label == "Import Pump Station Data" and t.category == "Data"
+    assert t.label == "Import Pump Station Data" and t.category == "2 Import\\Single steps"
     ps = t.getParameterInfo()
     p = {x.name: x for x in ps}
     assert list(p) == ["gpkg", "register", "config", "preview", "out_gpkg"]

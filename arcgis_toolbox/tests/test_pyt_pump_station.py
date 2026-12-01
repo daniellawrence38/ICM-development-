@@ -44,7 +44,7 @@ def by(ps):
 
 def test_parameters(pyt):
     t = pyt.SetPumpStationData()
-    assert t.label == "Set Pump Station Data" and t.category == "Data"
+    assert t.label == "Set Pump Station Data" and t.category == "3 Edit"
     p = {x.name: x for x in params(t)}
     assert list(p) == ["gpkg", "station", "diameter_m", "area_m2", "level_mode", "floor_level", "stop_level",
                        "start_level",

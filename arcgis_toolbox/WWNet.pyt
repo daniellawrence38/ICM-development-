@@ -18,6 +18,30 @@ from wwnet_arcgis import pumpdata as _pumpdata  # noqa: E402  (stdlib only; used
 
 MULTILINE = "{E5456E51-0C41-4797-9EE4-5269820C6F0E}"
 
+# Toolsets. Pro lists toolsets and tools alphabetically, so the numbers give the workflow order; a backslash
+# makes a toolset inside a toolset.
+CAT_MODEL = "1 Model"
+CAT_IMPORT = "2 Import"
+CAT_IMPORT_STEPS = "2 Import\\Single steps"
+CAT_EDIT = "3 Edit"
+CAT_LOADS = "4 Loads"
+CAT_ANALYSIS = "5 Analysis"
+CAT_RESULTS = "6 Results"
+CAT_EXPORT = "7 Export"
+CAT_CALC = "Calculators"
+CAT_SETUP = "Setup"
+
+# Parameter categories (collapsed groups in the tool dialog)
+PC_SEWER_OPTIONS = "Sewer options"
+PC_PRESSURE_OPTIONS = "Pressure options"
+PC_REGISTER = "Pump station register"
+PC_SEWER_FIELDS = "Sewer field mapping"
+PC_PRESSURE_FIELDS = "Pressure field mapping"
+PC_OPTIONS = "Options"
+
+ADD_NEW = "Add model layers to map"               # tools that create a model
+ADD_REFRESH = "Add / refresh model layers on map"  # tools that change a model already in the map
+
 
 def _impl():
     """Fresh ``wwnet_arcgis.tools_impl`` for this tool run (drops cached WWNet modules first), so files
@@ -46,7 +70,7 @@ def _p(name, label, datatype, direction="Input", required=True, multi=False, def
     return p
 
 
-def _model_param(label="WWNet model (GeoPackage)"):
+def _model_param(label="WWNet model"):
     """The model: browse to a .gpkg, or leave the model shown in the active map (filled in on open)."""
     return _p("gpkg", label, "DEFile", filetype=["gpkg"])
 
@@ -89,11 +113,54 @@ class _Params(object):
         return p is not None and p.value is not None and not p.hasBeenValidated
 
 
+def _map_layer(param):
+    """The map layer of a layer parameter (its value, or the active map's layer of that name); None if unknown."""
+    v = param.value
+    if v is None:
+        return None
+    if hasattr(v, "dataSource"):
+        return v
+    try:
+        from wwnet_arcgis import maplayers
+        lyr = maplayers.find_layer(arcpy, param.valueAsText)
+    except Exception:  # noqa: BLE001 - no active map (script / ModelBuilder)
+        return None
+    return lyr if lyr is not None and hasattr(lyr, "getSelectionSet") else None
+
+
 def _source(param):
-    """Layer object when the value is a map layer, else its text (path / layer name); None if empty."""
+    """Layer object when the value is (or names) a map layer, so its selection and definition query apply; else
+    its text (a path); None if empty."""
     if param.value is None:
         return None
-    return param.value if hasattr(param.value, "dataSource") else param.valueAsText
+    lyr = _map_layer(param)
+    return lyr if lyr is not None else param.valueAsText
+
+
+def _selection_count(param):
+    """Features selected in a layer parameter's map layer; None when unknown (a path, not in the map)."""
+    lyr = _map_layer(param)
+    if lyr is None or not hasattr(lyr, "getSelectionSet"):
+        return None
+    sel = lyr.getSelectionSet()
+    return len(sel) if sel else 0
+
+
+def _check_sewer_selection(p, layer="sewer_layer", flag="use_selected"):
+    """Dialog warning on the selection switch when the gravity sewer read would not be what the user expects:
+    nothing selected (the whole layer is read) or a selection that the unticked switch ignores."""
+    if p.val(layer) is None:
+        return
+    n = _selection_count(p[layer])
+    if n is None:
+        return
+    if p.flag(flag, True) and n == 0:
+        p[flag].setWarningMessage("Nothing is selected in the gravity sewer layer: the WHOLE layer will be imported. "
+                                  "Select the sewers of the area first (the chambers and connection points around "
+                                  "them are found automatically).")
+    elif not p.flag(flag, True) and n > 0:
+        p[flag].setWarningMessage(f"{n:,} gravity sewer(s) are selected but this is unticked: the selection is "
+                                  "ignored and the whole layer will be imported.")
 
 
 class _Tool(object):
@@ -133,7 +200,13 @@ class _Tool(object):
         pass
 
     def updateMessages(self, parameters):
-        return
+        try:
+            self.check(_Params(parameters))
+        except Exception:  # noqa: BLE001 - validation must never fail
+            pass
+
+    def check(self, p):
+        """Dialog messages (setWarningMessage / setErrorMessage) after Pro's own validation."""
 
     def execute(self, parameters, messages):
         _vendor.activate(_HERE)  # Pro restores sys.path before each tool run
@@ -164,11 +237,11 @@ def _runs_list(p, *names):
 class NewModel(_Tool):
     label = "New Model"
     description = "Create an empty WWNet GeoPackage (EPSG:7850) and add it to the map."
-    category = "Model"
+    category = CAT_MODEL
 
     def getParameterInfo(self):
         return [_p("out_gpkg", "Output GeoPackage", "DEFile", "Output", filetype=["gpkg"]),
-                _p("add_to_map", "Add to active map", "GPBoolean", required=False, default=True),
+                _p("add_to_map", ADD_NEW, "GPBoolean", required=False, default=True),
                 _p("overwrite", "Overwrite if it exists", "GPBoolean", required=False, default=False)]
 
     def run(self, p, msgs):
@@ -179,10 +252,10 @@ class AddModelToMap(_Tool):
     label = "Add Model To Map"
     description = ("Add the layers of a WWNet GeoPackage to the active map (WWNet group): model layers, and the "
                    "Design / Simulation results and Issues layers once they hold data. Upgrades older models.")
-    category = "Model"
+    category = CAT_MODEL
 
     def getParameterInfo(self):
-        return [_p("gpkg", "WWNet GeoPackage", "DEFile", filetype=["gpkg"]),
+        return [_p("gpkg", "WWNet model", "DEFile", filetype=["gpkg"]),
                 _p("symbolize", "Apply symbology", "GPBoolean", required=False, default=True)]
 
     def updateParameters(self, parameters):   # no map default: the point is adding a model that is not there
@@ -196,7 +269,7 @@ class ModelSettings(_Tool):
     label = "Model Settings"
     description = ("Show and change the model's loading settings: ADWF per connection (L/day), peaking factor "
                    "(GSDF = ADWF x factor) and the default diurnal profile. Lists the profiles in the model.")
-    category = "Model"
+    category = CAT_LOADS
 
     def getParameterInfo(self):
         return [_model_param(),
@@ -230,66 +303,98 @@ class ModelSettings(_Tool):
         return path
 
 
-# ---------------------------------------------------------------------- Data
+# ---------------------------------------------------------------------- Import / edit / loads
 
 class ImportSewerData(_Tool):
     label = "Import Sewer Data"
     description = ("Convert Water Corporation (WA) gravity sewer GIS layers (access chambers, connection points, "
                    "gravity sewers) into a new WWNet GeoPackage (EPSG:7850) with connection point loads, check it "
                    "and add it to the map. Import warnings and check issues go to the model's Issues layer.")
-    category = "Data"
+    category = CAT_IMPORT_STEPS
     _LAYER_NAME = {"ac": "ac_layer", "cp": "cp_layer", "sewer": "sewer_layer"}
 
     def getParameterInfo(self):
         from wwnet_arcgis import sewer_import as si
+        sw = _p("sewer_layer", "Gravity sewers", "GPFeatureLayer")
+        sw.filter.list = ["Polyline"]
         ac = _p("ac_layer", "Sewer access chambers", "GPFeatureLayer")
         ac.filter.list = ["Point"]
         cp = _p("cp_layer", "Sewer connection points (optional)", "GPFeatureLayer", required=False)
         cp.filter.list = ["Point"]
-        sw = _p("sewer_layer", "Gravity sewers", "GPFeatureLayer")
-        sw.filter.list = ["Polyline"]
-        params = [ac, cp, sw,
+        params = [sw, ac, cp,
+                  _p("use_selected", "Use selected features only", "GPBoolean", required=False, default=True),
                   _p("out_gpkg", "Output GeoPackage", "DEFile", "Output", filetype=["gpkg"]),
-                  _p("use_selected", "Use selected features only", "GPBoolean", required=False, default=False),
-                  _p("add_to_map", "Add to map", "GPBoolean", required=False, default=True),
+                  _p("add_to_map", ADD_NEW, "GPBoolean", required=False, default=True),
                   _p("load_cps", "Create loads from connection points", "GPBoolean", required=False, default=True,
-                     category="Connection point loads"),
+                     category=PC_SEWER_OPTIONS),
                   _p("cp_radius", "Connection point search distance (m)", "GPDouble", required=False, default=10.0,
-                     category="Connection point loads"),
-                  _p("snap", "Snap tolerance (m)", "GPDouble", required=False, default=0.5, category="Options"),
+                     category=PC_SEWER_OPTIONS),
+                  _p("snap", "Snap tolerance (m)", "GPDouble", required=False, default=0.5, category=PC_SEWER_OPTIONS),
                   _p("grade_source", "Grade source", "GPString", required=False, default="levels",
-                     values=["levels", "field"], category="Options"),
+                     values=["levels", "field"], category=PC_SEWER_OPTIONS),
                   _p("tee_join", "Tee join distance (m)", "GPDouble", required=False, default=0.5,
-                     category="Options"),
+                     category=PC_SEWER_OPTIONS),
                   _p("import_is", "Import IS (inspection shaft) sewers", "GPBoolean", required=False, default=False,
-                     category="Options")]
+                     category=PC_SEWER_OPTIONS)]
         for role, layer_key, label, required in si.FIELD_ROLES:
-            f = _p("f_" + role, label, "Field", required=required, category="Source fields")
+            f = _p("f_" + role, label, "Field", required=required, category=PC_SEWER_FIELDS)
             f.parameterDependencies = [self._LAYER_NAME[layer_key]]  # Pro requires parameter NAMES
             params.append(f)
         return params
 
     def update(self, p):
-        from wwnet_arcgis import sewer_import as si
-        for layer_key, pname in self._LAYER_NAME.items():
-            if not p.fresh(pname):
-                continue
-            try:
-                found = impl.sewer_field_defaults(arcpy, _source(p[pname]))
-            except Exception:  # noqa: BLE001
-                continue
-            for role, k, _l, _q in si.FIELD_ROLES:
-                if k == layer_key:
-                    p["f_" + role].value = found.get(role) or None
+        _sewer_field_defaults(p)
+        _enable_cp_options(p)
+
+    def check(self, p):
+        _check_sewer_selection(p)
 
     def run(self, p, msgs):
         from wwnet_arcgis import sewer_import as si
         fields = {role: (p.text("f_" + role) or "") for role, _k, _l, _q in si.FIELD_ROLES}
         impl.import_sewer_data(arcpy, msgs, _source(p["ac_layer"]), _source(p["cp_layer"]),
                                _source(p["sewer_layer"]), p.text("out_gpkg"), fields, p.num("snap", 0.5),
-                               p.text("grade_source", "levels"), p.flag("use_selected"), p.flag("add_to_map", True),
+                               p.text("grade_source", "levels"), p.flag("use_selected", True),
+                               p.flag("add_to_map", True),
                                load_connection_points=p.flag("load_cps", True), cp_load_search_m=p.num("cp_radius"),
                                tee_tolerance=p.num("tee_join"), import_is_sewers=p.flag("import_is"))
+
+
+def _sewer_field_defaults(p):
+    """Fill the sewer field mapping (f_<role>) from a just-chosen source layer's field names."""
+    from wwnet_arcgis import sewer_import as si
+    for layer_key, pname in ImportSewerData._LAYER_NAME.items():
+        if not p.fresh(pname):
+            continue
+        try:
+            found = impl.sewer_field_defaults(arcpy, _source(p[pname]))
+        except Exception:  # noqa: BLE001
+            continue
+        for role, k, _l, _q in si.FIELD_ROLES:
+            if k == layer_key:
+                p["f_" + role].value = found.get(role) or None
+
+
+def _pressure_field_defaults(p, prefix):
+    """Fill the pressure field mapping (<prefix><role>) from a just-chosen pump station / main layer."""
+    from wwnet_arcgis import pressure_import as pi
+    for layer_key, pname in ImportPressureData._LAYER_NAME.items():
+        if not p.fresh(pname):
+            continue
+        try:
+            found = impl.pressure_field_defaults(arcpy, _source(p[pname]), layer_key)
+        except Exception:  # noqa: BLE001
+            continue
+        for role, k, _l, _q in pi.FIELD_ROLES:
+            if k == layer_key:
+                p[prefix + role].value = found.get(role) or None
+
+
+def _enable_cp_options(p):
+    """Connection point load options only apply with a connection point layer (the radius only with loads on)."""
+    has_cp = p.val("cp_layer") is not None
+    p["load_cps"].enabled = has_cp
+    p["cp_radius"].enabled = has_cp and p.flag("load_cps", True)
 
 
 class ImportNetworkData(_Tool):
@@ -300,7 +405,8 @@ class ImportNetworkData(_Tool):
                    "register workbook (Import Pump Station Data). The model is added to the map once at the end. "
                    "Pressure data is imported before the join so the inlet sewer's dead end at each pump station "
                    "becomes its wet well first. Each step can still be re-run on its own with its own tool.")
-    category = "Data"
+    category = CAT_IMPORT
+    _PRESSURE_OPTIONS = ("ps_search", "ps_snap", "ps_discharge", "ps_wet_well", "ps_include_n")
 
     def getParameterInfo(self):
         sew = {p.name: p for p in ImportSewerData().getParameterInfo()}
@@ -308,64 +414,56 @@ class ImportNetworkData(_Tool):
         sew["out_gpkg"].name = "model_gpkg"
         sew["model_gpkg"] = sew.pop("out_gpkg")
         sew["model_gpkg"].displayName = "Output GeoPackage (the model)"
-        for old, new, label in (("use_selected", "ps_use_selected", "Use selected pump stations and mains only"),
-                                ("search", "ps_search", None), ("snap", "ps_snap", None),
-                                ("discharge", "ps_discharge", None), ("wet_well", "ps_wet_well", None),
-                                ("include_n", "ps_include_n", None)):
+        for old, new in (("search", "ps_search"), ("snap", "ps_snap"), ("discharge", "ps_discharge"),
+                         ("wet_well", "ps_wet_well"), ("include_n", "ps_include_n")):
             pres[old].name = new
             pres[new] = pres.pop(old)
-            if label:
-                pres[new].displayName = label
         for n in ("ps_layer", "main_layer"):
             pres[n].parameterType = "Optional"
             pres[n].displayName += " (optional)"
+        pf = []
         for name, p in list(pres.items()):
             if name.startswith("f_"):
                 p.name = "p" + name                       # pf_<role>: sewer and pressure roles share names
-                p.category = "Pressure source fields"
-        for name, p in sew.items():
-            if name.startswith("f_"):
-                p.category = "Sewer source fields"
-        for n in ("ps_search", "ps_snap", "ps_discharge", "ps_wet_well", "ps_include_n"):
-            pres[n].category = "Pressure options"
-        for n in ("snap", "grade_source", "tee_join", "import_is"):
-            sew[n].category = "Sewer options"
+                p.category = PC_PRESSURE_FIELDS
+                p.parameterType = "Optional"              # required only with pressure layers (check())
+                pf.append(p)
+        sf = [p for name, p in sew.items() if name.startswith("f_")]
+        for n in self._PRESSURE_OPTIONS:
+            pres[n].category = PC_PRESSURE_OPTIONS
         reg = _p("register", "Pump station register (.xlsx, optional)", "DEFile", required=False,
                  filetype=["xlsx", "xlsm"])
-        cfg = _p("register_config", "Register import template (TOML, blank = bundled)", "DEFile", required=False,
-                 filetype=["toml"])
+        cfg = _p("register_config", "Register template (TOML, optional)", "DEFile", required=False,
+                 filetype=["toml"], category=PC_REGISTER)
         join = _p("join_dangling", "Join dangling sewer ends", "GPBoolean", required=False, default=True)
         dist = _p("join_distance", "Join distance (m)", "GPDouble", required=False, default=5.0)
-        add = _p("add_to_map", "Add model to map", "GPBoolean", required=False, default=True)
-        first = [sew[n] for n in ("ac_layer", "cp_layer", "sewer_layer", "model_gpkg", "use_selected")]
-        first += [pres["ps_layer"], pres["main_layer"], pres["ps_use_selected"], reg, cfg, join, dist, add]
-        rest = [p for p in list(sew.values()) + list(pres.values()) if p not in first]
-        rest = [p for p in rest if p.name not in ("add_to_map", "gpkg", "out_gpkg")]  # sewer's / pressure's own
-        return first + rest + [_model_out()]
+        sel = sew["use_selected"]                         # one switch for every source layer
+        add = _p("add_to_map", ADD_NEW, "GPBoolean", required=False, default=True)
+        main = [sew["sewer_layer"], sew["ac_layer"], sew["cp_layer"], pres["ps_layer"], pres["main_layer"], reg, sel,
+                join, dist, sew["model_gpkg"], add]
+        sewer_opts = [sew[n] for n in ("load_cps", "cp_radius", "snap", "grade_source", "tee_join", "import_is")]
+        return (main + sewer_opts + [pres[n] for n in self._PRESSURE_OPTIONS] + [cfg] + sf + pf
+                + [_model_out()])
 
     def update(self, p):
-        from wwnet_arcgis import pressure_import as pi
-        from wwnet_arcgis import sewer_import as si
-        for layer_key, pname in ImportSewerData._LAYER_NAME.items():
-            if not p.fresh(pname):
-                continue
-            try:
-                found = impl.sewer_field_defaults(arcpy, _source(p[pname]))
-            except Exception:  # noqa: BLE001
-                continue
-            for role, k, _l, _q in si.FIELD_ROLES:
-                if k == layer_key:
-                    p["f_" + role].value = found.get(role) or None
-        for layer_key, pname in ImportPressureData._LAYER_NAME.items():
-            if not p.fresh(pname):
-                continue
-            try:
-                found = impl.pressure_field_defaults(arcpy, _source(p[pname]), layer_key)
-            except Exception:  # noqa: BLE001
-                continue
-            for role, k, _l, _q in pi.FIELD_ROLES:
-                if k == layer_key:
-                    p["pf_" + role].value = found.get(role) or None
+        _sewer_field_defaults(p)
+        _pressure_field_defaults(p, "pf_")
+        _enable_cp_options(p)
+        p["join_distance"].enabled = p.flag("join_dangling", True)
+        p["register_config"].enabled = p.val("register") is not None
+        pressure = p.val("ps_layer") is not None or p.val("main_layer") is not None
+        for n in self._PRESSURE_OPTIONS:
+            p[n].enabled = pressure
+
+    def check(self, p):
+        _check_sewer_selection(p)
+        ps, main = p.val("ps_layer") is not None, p.val("main_layer") is not None
+        if ps and not main:
+            p["main_layer"].setErrorMessage("Give the pressure mains as well (or neither pressure layer).")
+        elif main and not ps:
+            p["ps_layer"].setErrorMessage("Give the pump stations as well (or neither pressure layer).")
+        if ps and not p.text("pf_ps_id"):
+            p["pf_ps_id"].setErrorMessage("Choose the pump station ID field (Pressure field mapping).")
 
     def run(self, p, msgs):
         from wwnet_arcgis import pressure_import as pi
@@ -375,10 +473,10 @@ class ImportNetworkData(_Tool):
         res = impl.import_network_data(
             arcpy, msgs, _source(p["ac_layer"]), _source(p["cp_layer"]), _source(p["sewer_layer"]),
             p.text("model_gpkg"), fields, p.num("snap", 0.5), p.text("grade_source", "levels"),
-            p.flag("use_selected"), load_connection_points=p.flag("load_cps", True),
+            p.flag("use_selected", True), load_connection_points=p.flag("load_cps", True),
             cp_load_search_m=p.num("cp_radius"), tee_tolerance=p.num("tee_join"),
             ps_layer=_source(p["ps_layer"]), main_layer=_source(p["main_layer"]), pressure_fields=pfields,
-            pressure_use_selected=p.flag("ps_use_selected", True), search_distance=p.val("ps_search"),
+            pressure_use_selected=p.flag("use_selected", True), search_distance=p.val("ps_search"),
             pressure_snap=p.val("ps_snap"), discharge_distance=p.val("ps_discharge"),
             wet_well_distance=p.val("ps_wet_well"), include_not_in_use=p.flag("ps_include_n"),
             register=p.text("register"), register_config=p.text("register_config"),
@@ -392,7 +490,7 @@ class ImportDiurnalProfile(_Tool):
     description = ("Import a diurnal flow profile (time as hh:mm or minutes, factor; any interval, header optional) "
                    "from a CSV / TXT file, or from text pasted out of InfoWorks ICM (tab-separated Time / Factor). "
                    "The mean factor is checked, not silently changed.")
-    category = "Data"
+    category = CAT_LOADS
 
     def getParameterInfo(self):
         pasted = _p("pasted", "Or paste profile text (Time<TAB>Factor)", "GPString", required=False)
@@ -415,7 +513,7 @@ class AssignProfile(_Tool):
     label = "Assign Profile"
     description = ("Set the diurnal profile of the node loads of the selected nodes, the selected node loads or "
                    "sub-catchments, or all of them. '(model default)' clears it so the default profile applies.")
-    category = "Data"
+    category = CAT_LOADS
 
     def getParameterInfo(self):
         return [_model_param(),
@@ -439,7 +537,7 @@ class ImportPressureData(_Tool):
     description = ("Add Water Corporation (WA) sewer pump stations and pressure mains (rising mains) to an existing "
                    "WWNet model made by Import Sewer Data: chains the main segments, links wet wells and discharge "
                    "nodes. Pump hydraulics are not in the GIS: enter them with Set Pump Station Data.")
-    category = "Data"
+    category = CAT_IMPORT_STEPS
     _LAYER_NAME = {"ps": "ps_layer", "main": "main_layer"}
 
     def getParameterInfo(self):
@@ -448,37 +546,27 @@ class ImportPressureData(_Tool):
         ps.filter.list = ["Point"]
         mn = _p("main_layer", "Sewer pressure mains", "GPFeatureLayer")
         mn.filter.list = ["Polyline"]
-        params = [_model_param("WWNet model (existing GeoPackage)"), ps, mn,
+        params = [_model_param(), ps, mn,
                   _p("use_selected", "Use selected features only", "GPBoolean", required=False, default=True),
-                  _p("add_to_map", "Add / refresh layers on map", "GPBoolean", required=False, default=True),
-                  _p("search", "Rising main search distance (m): pump station to the start of its pressure main", "GPDouble",
-                     required=False, default=30.0, category="Options"),
-                  _p("snap", "Snap tolerance between main segments (m)", "GPDouble", required=False, default=1.0,
-                     category="Options"),
-                  _p("discharge", "Join distance main end to gravity node (m; further = left hanging)", "GPDouble",
-                     required=False, default=1.0, category="Options"),
-                  _p("wet_well", "Wet well distance (m): gravity sewer end at the pump station point", "GPDouble",
-                     required=False, default=1.0, category="Options"),
+                  _p("add_to_map", ADD_REFRESH, "GPBoolean", required=False, default=True),
+                  _p("search", "Rising main search distance (m)", "GPDouble", required=False, default=30.0,
+                     category=PC_PRESSURE_OPTIONS),
+                  _p("snap", "Main segment snap tolerance (m)", "GPDouble", required=False, default=1.0,
+                     category=PC_PRESSURE_OPTIONS),
+                  _p("discharge", "Discharge join distance (m)", "GPDouble", required=False, default=1.0,
+                     category=PC_PRESSURE_OPTIONS),
+                  _p("wet_well", "Wet well search distance (m)", "GPDouble", required=False, default=1.0,
+                     category=PC_PRESSURE_OPTIONS),
                   _p("include_n", "Include not-in-use (N) pump stations and mains", "GPBoolean", required=False,
-                     default=False, category="Options")]
+                     default=False, category=PC_PRESSURE_OPTIONS)]
         for role, layer_key, label, required in pi.FIELD_ROLES:
-            f = _p("f_" + role, label, "Field", required=required, category="Source fields")
+            f = _p("f_" + role, label, "Field", required=required, category=PC_PRESSURE_FIELDS)
             f.parameterDependencies = [self._LAYER_NAME[layer_key]]  # Pro requires parameter NAMES
             params.append(f)
         return params + [_model_out()]
 
     def update(self, p):
-        from wwnet_arcgis import pressure_import as pi
-        for layer_key, pname in self._LAYER_NAME.items():
-            if not p.fresh(pname):
-                continue
-            try:
-                found = impl.pressure_field_defaults(arcpy, _source(p[pname]), layer_key)
-            except Exception:  # noqa: BLE001
-                continue
-            for role, k, _l, _q in pi.FIELD_ROLES:
-                if k == layer_key:
-                    p["f_" + role].value = found.get(role) or None
+        _pressure_field_defaults(p, "f_")
 
     def run(self, p, msgs):
         from wwnet_arcgis import pressure_import as pi
@@ -516,12 +604,12 @@ class SetPumpStationData(_Tool):
                    "the data sheet, Excel or InfoWorks ICM. The wet well node's invert is the incoming sewer invert: "
                    "when the real stop level is below it, enter the wet well floor level (m AHD); levels are then "
                    "checked against it and the node's invert is set to it (blank = unchanged).")
-    category = "Data"
+    category = CAT_EDIT
 
     def getParameterInfo(self):
         curve = _p("pump_curve", "Pump curve (paste: flow and head, one point per line)", "GPString", required=False)
         curve.controlCLSID = MULTILINE
-        return [_model_param("WWNet model (existing GeoPackage)"),
+        return [_model_param(),
                 _p("station", "Pump station", "GPString", values=[]),
                 _p("diameter_m", "Wet well diameter (m)", "GPDouble", required=False),
                 _p("area_m2", "Wet well area (m2)", "GPDouble", required=False),
@@ -619,12 +707,12 @@ class ImportPumpStationData(_Tool):
                    "on the pump station ID (the SAP functional location). The column map is in the TOML template "
                    "(blank = the bundled watercorp_pump_register.toml). Tick 'Preview only' to check without "
                    "writing. Re-run after Import Sewer Data (overwrite): it rebuilds the model.")
-    category = "Data"
+    category = CAT_IMPORT_STEPS
 
     def getParameterInfo(self):
-        return [_model_param("WWNet model (existing GeoPackage)"),
+        return [_model_param(),
                 _p("register", "Pump station register (.xlsx)", "DEFile", filetype=["xlsx", "xlsm"]),
-                _p("config", "Import template (TOML, blank = bundled)", "DEFile", required=False, filetype=["toml"]),
+                _p("config", "Register template (TOML, optional)", "DEFile", required=False, filetype=["toml"]),
                 _p("preview", "Preview only (write nothing)", "GPBoolean", required=False, default=False),
                 _model_out()]
 
@@ -652,7 +740,7 @@ class CalculateExistingDemand(_Tool):
                    "load. The Land use loading layer shows each polygon's class, R-code, area loaded, ADWF, nodes "
                    "and flags. Unmatched zones are flagged and loaded as R15. Split-coded R-codes (R20/40) use "
                    "the lower or the higher code (parameter).")
-    category = "Data"
+    category = CAT_LOADS
 
     def getParameterInfo(self):
         zl = _p("zones_layer", "Local Planning Scheme zones and reserves (DPLH-071)", "GPFeatureLayer")
@@ -663,23 +751,22 @@ class CalculateExistingDemand(_Tool):
         rl.filter.list = ["Polygon"]
         rf = _p("rcode_field", "R-code field", "Field", required=False)
         rf.parameterDependencies = ["rcodes_layer"]
-        return [_model_param("WWNet model (existing GeoPackage)"), zl, zf, rl, rf,
-                _p("split_code", "Split-coded R-codes (e.g. R20/40): density to use", "GPString", required=False,
+        return [_model_param(), zl, zf, rl, rf,
+                _p("split_code", "Split-coded R-codes (e.g. R20/40)", "GPString", required=False,
                    default=list(DEMAND_SPLIT)[0], values=list(DEMAND_SPLIT)),
-                _p("use_selected", "Use selected polygons only (none selected = those within the model area)",
-                   "GPBoolean", required=False, default=True),
+                _p("use_selected", "Use selected features only", "GPBoolean", required=False, default=True),
                 _p("preview", "Preview only (write nothing)", "GPBoolean", required=False, default=False),
-                _p("add_to_map", "Add / refresh layers on map", "GPBoolean", required=False, default=True),
-                _p("max_distance", "Maximum distance from a model sewer (m; further = not loaded)", "GPDouble",
-                   required=False, default=150.0, category="Options"),
+                _p("add_to_map", ADD_REFRESH, "GPBoolean", required=False, default=True),
+                _p("max_distance", "Maximum distance from a model sewer (m)", "GPDouble",
+                   required=False, default=150.0, category=PC_OPTIONS),
                 _p("ground", "DS 50 ground condition", "GPString", required=False, default="Dry ground",
-                   values=list(DEMAND_GROUND), category="Options"),
+                   values=list(DEMAND_GROUND), category=PC_OPTIONS),
                 _p("region", "DS 50 region", "GPString", required=False, default="From the model location",
-                   values=list(DEMAND_REGION), category="Options"),
-                _p("replace_cp", "Replace the connection point loads from Import Sewer Data (avoids double "
-                   "counting)", "GPBoolean", required=False, default=True, category="Options"),
-                _p("config", "Zone rules (TOML, blank = bundled dplh_land_use.toml)", "DEFile", required=False,
-                   filetype=["toml"], category="Options"),
+                   values=list(DEMAND_REGION), category=PC_OPTIONS),
+                _p("replace_cp", "Replace connection point loads", "GPBoolean", required=False, default=True,
+                   category=PC_OPTIONS),
+                _p("config", "Zone rules (TOML, optional)", "DEFile", required=False,
+                   filetype=["toml"], category=PC_OPTIONS),
                 _model_out()]
 
     def update(self, p):
@@ -712,12 +799,12 @@ class JoinDanglingEnds(_Tool):
                    "is joined to the nearest sewer within the maximum distance, splitting that sewer at a new tee "
                    "node (inverts by grade, surface level interpolated). Preview first, then untick 'Preview only'. "
                    "Edits the GeoPackage: close attribute tables and remove its layers from the map first.")
-    category = "Model"
+    category = CAT_EDIT
 
     def getParameterInfo(self):
-        return [_model_param("WWNet model (existing GeoPackage)"),
+        return [_model_param(),
                 _p("max_distance", "Maximum join distance (m)", "GPDouble", required=False, default=5.0),
-                _p("preview", "Preview only (do not change the model)", "GPBoolean", required=False, default=True),
+                _p("preview", "Preview only (write nothing)", "GPBoolean", required=False, default=True),
                 _model_out()]
 
     def run(self, p, msgs):
@@ -732,7 +819,7 @@ class CheckModel(_Tool):
     label = "Check Model"
     description = ("Check the model's topology and data (inverts, grades, connectivity, loads). Issues are listed "
                    "and shown in the model's Issues layer (click a point to see it in the attribute table).")
-    category = "Analysis"
+    category = CAT_ANALYSIS
 
     def getParameterInfo(self):
         return [_model_param(),
@@ -749,11 +836,12 @@ class RunDesign(_Tool):
     label = "Run Design"
     description = ("Steady DS 50 design: GSDF accumulation, Colebrook-White capacity and the DS 50 checks. "
                    "Results go to the model's Design results layer (kept in the GeoPackage).")
-    category = "Analysis"
+    category = CAT_ANALYSIS
 
     def getParameterInfo(self):
         return [_model_param(),
-                _p("show_layer", "Show the Design results layer", "GPBoolean", required=False, default=True),
+                _p("show_layer", "Show the Design results layer on the map", "GPBoolean", required=False,
+                   default=True),
                 _p("select_failed", "Select failed conduits", "GPBoolean", required=False, default=True),
                 _model_out()]
 
@@ -768,7 +856,7 @@ class RunSimulation(_Tool):
     description = ("Run the embedded EPA SWMM dynamic-wave engine: dry weather flow from node loads and "
                    "sub-catchments with their diurnal profiles. The run is stored with its label; the Simulation "
                    "results layers show peak d/D (green < 0.5, yellow < 0.75, orange < 1.0, red surcharged).")
-    category = "Analysis"
+    category = CAT_ANALYSIS
 
     def getParameterInfo(self):
         return [_model_param(),
@@ -778,13 +866,14 @@ class RunSimulation(_Tool):
                 _p("flow_scale", "Flow scale", "GPDouble", required=False, default=1.0),
                 _p("series_selected", "Store time series for the selected conduits", "GPBoolean", required=False,
                    default=True),
-                _p("show_layer", "Show the Simulation results layers", "GPBoolean", required=False, default=True),
+                _p("show_layer", "Show the Simulation results layers on the map", "GPBoolean", required=False,
+                   default=True),
                 _p("roughness", "Roughness", "GPString", required=False, default="ks", values=["ks", "manning"],
-                   category="Options"),
-                _p("manning_n", "Manning n (roughness manning)", "GPDouble", required=False, default=0.013,
-                   category="Options"),
+                   category=PC_OPTIONS),
+                _p("manning_n", "Manning n", "GPDouble", required=False, default=0.013,
+                   category=PC_OPTIONS),
                 _p("export_inp", "Export SWMM .inp (optional)", "DEFile", "Output", required=False,
-                   filetype=["inp"], category="Options"),
+                   filetype=["inp"], category=PC_OPTIONS),
                 _model_out()]
 
     def update(self, p):
@@ -804,7 +893,7 @@ class Trace(_Tool):
     description = ("Trace upstream / downstream from a node or a conduit (leave the start blank to use the one "
                    "selected on the map), select the traced features and report the connections, ADWF and design "
                    "GSDF arriving at the start.")
-    category = "Analysis"
+    category = CAT_ANALYSIS
 
     def getParameterInfo(self):
         return [_model_param(),
@@ -818,16 +907,17 @@ class Trace(_Tool):
                    p.flag("select", True))
 
 
-# ---------------------------------------------------------------------- Results
+# ---------------------------------------------------------------------- Results / export
 
 class ShowSimulationRun(_Tool):
     label = "Show Simulation Run"
     description = "Show a stored simulation run (the latest 10 are kept) in the Simulation results layers."
-    category = "Results"
+    category = CAT_RESULTS
 
     def getParameterInfo(self):
         return [_model_param(), _p("run", "Run", "GPString", values=[]),
-                _p("show_layer", "Show the Simulation results layers", "GPBoolean", required=False, default=True)]
+                _p("show_layer", "Show the Simulation results layers on the map", "GPBoolean", required=False,
+                   default=True)]
 
     def update(self, p):
         titles = _runs_list(p, "run")
@@ -842,12 +932,13 @@ class CompareSimulationRuns(_Tool):
     label = "Compare Simulation Runs"
     description = ("Compare two stored runs per conduit (B minus A): change in peak flow and peak d/D, newly "
                    "surcharged and relieved conduits, in messages and the Simulation comparison layer.")
-    category = "Results"
+    category = CAT_RESULTS
 
     def getParameterInfo(self):
         return [_model_param(), _p("run_a", "Run A (baseline)", "GPString", values=[]),
                 _p("run_b", "Run B", "GPString", values=[]),
-                _p("show_layer", "Show the Simulation comparison layer", "GPBoolean", required=False, default=True)]
+                _p("show_layer", "Show the Simulation comparison layer on the map", "GPBoolean", required=False,
+                   default=True)]
 
     def update(self, p):
         titles = _runs_list(p, "run_a", "run_b")
@@ -864,7 +955,7 @@ class PlotHydrograph(_Tool):
     description = ("Flow against time for conduits with a stored series in a run (the 5 nearest the outlet, plus "
                    "the conduits selected when the run was made): peaks in the messages, optional CSV, and a "
                    "line chart on the model's time series table.")
-    category = "Results"
+    category = CAT_RESULTS
 
     def getParameterInfo(self):
         return [_model_param(), _p("run", "Run", "GPString", values=[]),
@@ -892,7 +983,7 @@ class ExportToICM(_Tool):
     description = ("Write the model's nodes, gravity sewers, rising mains and pumps with InfoWorks ICM field names "
                    "(file geodatabase + CSV + field-mapping notes) for ICM's Open Data Import Centre, and report "
                    "which sewers have no path to an outfall (and why).")
-    category = "Data"
+    category = CAT_EXPORT
 
     def getParameterInfo(self):
         from wwnet_arcgis import icm_export as ie
@@ -902,9 +993,9 @@ class ExportToICM(_Tool):
                    default=labels[0], values=labels),
                 _p("dem", "DEM to fill missing ground levels (optional)", ["GPRasterLayer", "DERasterDataset"],
                    required=False),
-                _p("gravity_only", "Gravity sewers only (wet wells exported as outfalls; no rising mains or pumps)",
+                _p("gravity_only", "Gravity sewers only (wet wells as outfalls)",
                    "GPBoolean", required=False, default=False),
-                _p("report_only", "Connectivity report only (no ICM files written; seconds instead of minutes)",
+                _p("report_only", "Connectivity report only (no ICM files)",
                    "GPBoolean", required=False, default=False), _model_out()]
 
     def run(self, p, msgs):
@@ -921,7 +1012,7 @@ class PipeCapacity(_Tool):
     label = "Pipe Capacity"
     description = ("Colebrook-White capacity of a circular gravity sewer of any DN; with a flow, the depth at that "
                    "flow and (DN150 to DN600) the DS 50 checks.")
-    category = "Calculators"
+    category = CAT_CALC
 
     def getParameterInfo(self):
         return [_p("dn", "Diameter DN (mm)", "GPLong", default=225),
@@ -935,13 +1026,13 @@ class PipeCapacity(_Tool):
         p["full_flow"].value = res["full_flow_lps"]
 
 
-# ---------------------------------------------------------------------- Assistant / Setup
+# ---------------------------------------------------------------------- Setup
 
 class VerifySetup(_Tool):
     label = "Verify Setup"
     description = ("Show where the WWNet engine (wwnet_native) is loaded from, whether it imports and whether it "
                    "provides every function the toolbox uses.")
-    category = "Setup"
+    category = CAT_SETUP
 
     def getParameterInfo(self):
         return []
@@ -954,7 +1045,7 @@ class SelfTest(_Tool):
     label = "Self Test"
     description = ("Run every WWNet tool against the bundled demo model in a scratch folder and write one report "
                    "file to paste back when something does not work.")
-    category = "Setup"
+    category = CAT_SETUP
 
     def getParameterInfo(self):
         return [_p("include_map", "Also test map steps (adds and removes layers in the active map)", "GPBoolean",
@@ -970,7 +1061,7 @@ class UpdateWWNet(_Tool):
     label = "Update WWNet"
     description = ("Apply a downloaded WWNet update zip (the CI artifact wwnet-arcgis-update) in place: no "
                    "extracting, no Unblock, and no restart of ArcGIS Pro for Python changes.")
-    category = "Setup"
+    category = CAT_SETUP
 
     def getParameterInfo(self):
         return [_p("zip_file", "Downloaded update zip", "DEFile", filetype=["zip"])]
@@ -1010,12 +1101,12 @@ class Toolbox(object):
     def __init__(self):
         self.label = "WWNet"
         self.alias = "wwnet"
-        self.tools = [NewModel, AddModelToMap, ModelSettings, JoinDanglingEnds,
-                      ImportNetworkData, ImportSewerData, ImportPressureData, SetPumpStationData, ImportPumpStationData,
-                      CalculateExistingDemand,
-                      ImportDiurnalProfile, AssignProfile,
-                      ExportToICM,
-                      CheckModel, RunDesign, RunSimulation, Trace,
-                      ShowSimulationRun, CompareSimulationRuns, PlotHydrograph,
+        self.tools = [NewModel, AddModelToMap,                                                    # 1 Model
+                      ImportNetworkData, ImportSewerData, ImportPressureData, ImportPumpStationData,  # 2 Import
+                      JoinDanglingEnds, SetPumpStationData,                                        # 3 Edit
+                      CalculateExistingDemand, ImportDiurnalProfile, AssignProfile, ModelSettings,  # 4 Loads
+                      CheckModel, RunDesign, RunSimulation, Trace,                                 # 5 Analysis
+                      ShowSimulationRun, CompareSimulationRuns, PlotHydrograph,                    # 6 Results
+                      ExportToICM,                                                                 # 7 Export
                       PipeCapacity,
                       VerifySetup, SelfTest, UpdateWWNet]
