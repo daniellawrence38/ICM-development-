@@ -45,7 +45,8 @@ selection would be ignored because the switch is off. A layer's **definition que
 | Show Simulation Run | 6 Results | Shows a stored run (the latest 10 are kept) in the Simulation results layers |
 | Compare Simulation Runs | 6 Results | Run B minus run A per conduit: worse / better / newly surcharged / relieved, Simulation comparison layer |
 | Plot Hydrograph | 6 Results | Flow against time for stored series: peaks in the messages, optional CSV, chart on the series table (best effort) |
-| Export To ICM | 7 Export | Nodes, gravity sewers, rising mains, pumps and foul sub-catchments (one per loaded node; polygon boundary from Calculate Existing Demand, else a circle of total area; label field `wwn_label`) with InfoWorks ICM field names (file gdb + CSV + mapping notes); connectivity report: which sewers have no downstream path to an outfall and where they stop (dead end / closed loop, nearest other sewer), fields `wwn_outfall` / `wwn_connectivity` on nodes and conduits, `<stem>_ICM_connectivity.csv`; option *Gravity sewers only* (wet wells as outfalls, no rising mains / pumps, overflow pipes left out); *Connectivity report only* (writes just the connectivity CSV and messages, in seconds) |
+| Export To ICM | 7 Export | Nodes, gravity sewers, rising mains, pumps and foul sub-catchments (one per loaded node; polygon boundary from Calculate Existing Demand, else a circle of total area; label field `wwn_label`) with InfoWorks ICM field names (file gdb + CSV + mapping notes); connectivity report: which sewers have no downstream path to an outfall and where they stop (dead end / closed loop, nearest other sewer), fields `wwn_outfall` / `wwn_connectivity` on nodes and conduits, `<stem>_ICM_connectivity.csv`; option *Gravity sewers only* (wet wells as outfalls, no rising mains / pumps, overflow pipes left out); *Connectivity report only* (writes just the connectivity CSV and messages, in seconds); *ICM import method*: ODIC (file gdb), ICM Exchange script (no gdb, seconds; see below) or Both (default) |
+| Import ICM Validation | 7 Export | ICM's validation messages (`<stem>_ICM_validation.csv`, written by the ICM Exchange script) onto the Issues layer at the node / link they name (source `icm`); preview first |
 | Pipe Capacity | Calculators | Colebrook-White capacity of any DN; with a flow, d/D and (DN150-DN600) the DS 50 checks |
 | Verify Setup | Setup | Where `wwnet_native` is loaded from and whether it has every function the toolbox needs |
 | Self Test | Setup | Runs every tool on the bundled demo model in a scratch folder and writes one report file to paste back |
@@ -291,6 +292,26 @@ Keep the toolbox inside the repository: `wwnet_arcgis/shared.py` then imports `.
   false positive with the file's SHA-256 so it can be allowlisted; code signing would be the permanent fix.
 - The toolbox stores no credentials, makes no network connections, runs no `.exe` or subprocess, and never
   renames or replaces binaries at start-up.
+
+## Export To ICM with ICM Exchange (no ODIC)
+
+*ICM import method* "ICM Exchange script" (or "Both") writes `<stem>_ICM_exchange\` next to the other export files:
+tab-separated tables with ICM's own field names (`hw_node`, `hw_conduit` incl. rising mains, `hw_pump`,
+`hw_head_discharge`, `hw_subcatchment` with the polygon boundary), `manifest.tsv`, the Ruby library
+`wwnet_icm_import.rb` and a launcher `<stem>_ICM_import.rb`. Run the launcher with ICM Exchange from a command prompt:
+
+    "<ICM install folder>\ICMExchange.exe" "<out folder>\<stem>_ICM_exchange\<stem>_ICM_import.rb"
+
+It opens the database given in *ICM database* (or set `WWNET_DATABASE` at the top of the launcher), creates the model
+group (*ICM model group*, default WWNet) if needed, builds a NEW network `<stem> <date time>` (no stale objects from
+earlier imports), validates it, commits it and writes `<stem>_ICM_import_log.txt` (rows written / refused, fields ICM
+refused, population / trade flow totals against the export) and `<stem>_ICM_validation.csv`. No saved ODIC
+configurations and no import order to remember; flows are converted to ICM's m3/s. WWNet fields go to ICM user fields
+(list in the import notes and `manifest.tsv`; e.g. conduit `user_text_1` = WWNet conduit id, sub-catchment
+`user_text_1` = label). Without ICM Exchange, open the target network in ICM and run the same launcher with
+Network > Run Ruby Script (fills the open network; no validation file). Then **Import ICM Validation** puts ICM's
+messages on the Issues layer. Data contract: `docs/ICM_EXCHANGE.md`. First use: field names, units and the
+command-line syntax are not yet confirmed in ICM 2024.5 - send the log.
 
 ## Pump station register
 
