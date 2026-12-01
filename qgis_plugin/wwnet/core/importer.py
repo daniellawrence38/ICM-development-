@@ -95,6 +95,7 @@ class ImportOptions:
     tee_tolerance_m: float = 0.5            # a lone sewer end this close to another sewer's mid-line is a T-junction
     load_connection_points: bool = True     # assign every connection point read to the nearest sewer's upstream node
     cp_load_search_m: float = 10.0          # max point-to-sewer distance for that assignment
+    import_is_sewers: bool = True           # False: sewers whose type maps to "is" (MAINTYPE E / IS) are not imported
 
     @classmethod
     def from_config(cls, cfg: dict | None = None, **overrides) -> "ImportOptions":
@@ -102,7 +103,7 @@ class ImportOptions:
         out = cls(float(o.get("snap_tolerance_m", 0.5)), str(o.get("grade_source", "levels")),
                   float(o.get("grade_tolerance_pct", 10.0)), int(o.get("default_dn", 150)),
                   float(o.get("tee_tolerance_m", 0.5)), bool(o.get("load_connection_points", True)),
-                  float(o.get("cp_load_search_m", 10.0)))
+                  float(o.get("cp_load_search_m", 10.0)), bool(o.get("import_is_sewers", True)))
         for k, v in overrides.items():
             if v is not None:
                 setattr(out, k, v)
@@ -135,6 +136,7 @@ class ImportReport:
     assumed_notes: dict = field(default_factory=dict)     # {"MAINTYPE": {"E": "meaning unconfirmed ..."}}
     diagnostics: list = field(default_factory=list)       # [str] summary lines (direction, dangling ends, grade ratios)
     status_skipped: dict = field(default_factory=dict)    # {"N": 12, "D": 3}: sewers skipped by STATUS code
+    is_kept_ids: list = field(default_factory=list)       # IS-coded sewers kept (connected at both ends) with import_is_sewers off
 
     def warn(self, code: str, object_type: str, object_id: str, message: str, xy=None, severity: str = "warning"):
         x, y = (xy if xy else (None, None))
@@ -190,9 +192,19 @@ class ImportReport:
         if c.get("inspection_shafts_skipped"):
             lines.append(f"Skipped {c['inspection_shafts_skipped']} chamber(s) of a type mapped to skip "
                          "(inspection shafts, deleted manholes, pit access): not imported.")
+        if c.get("is_sewers_skipped"):
+            lines.append(f"Skipped {c['is_sewers_skipped']} IS (inspection shaft) stub sewer(s) with a free end: "
+                         "not imported (option 'Import IS sewers' off).")
+        if c.get("is_sewers_kept"):
+            ids = self.is_kept_ids
+            lines.append(f"Kept {c['is_sewers_kept']} IS-coded sewer(s) connected at both ends (they carry flow): "
+                         + ", ".join(ids[:10]) + (f" ... (first 10 of {len(ids)})" if len(ids) > 10 else " (first 10)"))
         if c.get("status_skipped"):
             lines.append(f"Skipped {c['status_skipped']} sewer(s) by status (not imported): "
                          + ", ".join(f"{k} x{v}" for k, v in sorted(self.status_skipped.items())) + ".")
+        if c.get("self_loops_dropped"):
+            lines.append(f"Dropped {c['self_loops_dropped']} self-loop sewer(s) (both ends at the same node; "
+                         "not imported).")
         if c.get("context_chambers_unused"):
             lines.append(f"Ignored {c['context_chambers_unused']} context chamber(s) not touching any sewer end.")
         if c.get("reversed"):
@@ -201,6 +213,10 @@ class ImportReport:
             conv = (" - the source is drawn downstream -> upstream; this is a convention, not an error"
                     if tot and n / tot >= 0.8 else "; each reversed sewer is noted in its notes field")
             lines.append(f"Reversed digitising direction of {n}{share} sewer(s){conv}.")
+        if c.get("overflow_pipes"):
+            lines.append(f"{c['overflow_pipes']} overflow pipe(s) (MAINTYPE O / OS) marked: they carry flow only when "
+                         "pumps fail; a pump station inlet with only overflow pipes leaving it is still matched as "
+                         "its wet well, and Export To ICM 'Gravity sewers only' leaves them out.")
         lines.extend(self.diagnostics)
         if c.get("surface_interpolated"):
             lines.append(f"Interpolated surface level at {c['surface_interpolated']} junction/tee node(s) between "
@@ -276,6 +292,9 @@ def to_ref_id(v) -> str:
     """Identifier as :func:`to_id`, but blank and all-zero values ('0', '0.0', '0000') mean "no id"."""
     s = to_id(v)
     return "" if s and re.fullmatch(r"0+(\.0*)?", s) else s
+
+
+OVERFLOW_NOTE = "overflow pipe"     # conduit notes marker; Import Pressure Data and Export To ICM look for it
 
 
 def code_of(v) -> str:
@@ -361,6 +380,58 @@ class _SegGrid:
         return self.cells.get((math.floor(p[0] / self.cell), math.floor(p[1] / self.cell)), ())
 
 
+def _prune_is_stubs(segs, chamber_grid, tol, tee_tol, rep):
+    """Drop IS-coded sewer stubs: an IS segment with a free end (no chamber, no end of another remaining sewer
+    within `tol`, no remaining sewer's mid-line within `tee_tol`) is removed, repeating until stable so a chain of
+    stubs goes from the free end inwards. Non-IS sewers are never dropped. Returns the remaining segments."""
+    cand = [i for i, s in enumerate(segs) if s.get("is_coded")]
+    if not cand:
+        return segs
+    cell = max(tol, 1e-6)
+    egrid: dict = {}                 # endpoint cells: (kx, ky) -> [(segment index, point)]
+    for i, s in enumerate(segs):
+        for pt in (s["line"][0], s["line"][-1]):
+            egrid.setdefault((math.floor(pt[0] / cell), math.floor(pt[1] / cell)), []).append((i, pt))
+    mgrid = _SegGrid(10.0, tee_tol)
+    for i, s in enumerate(segs):
+        for a, b in zip(s["line"], s["line"][1:]):
+            mgrid.add(i, a, b)
+    alive = [True] * len(segs)
+
+    def free(i, pt):
+        if chamber_grid.nearest(pt, tol)[0] is not None:
+            return False
+        kx, ky = math.floor(pt[0] / cell), math.floor(pt[1] / cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j, q in egrid.get((kx + dx, ky + dy), ()):
+                    if j != i and alive[j] and _dist(pt, q) <= tol:
+                        return False
+        if tee_tol > 0:
+            for j, a, b in mgrid.candidates(pt):
+                if j != i and alive[j] and _project(pt, a, b)[0] <= tee_tol:
+                    return False
+        return True
+
+    todo = cand
+    while todo:
+        dropped = [i for i in todo
+                   if free(i, segs[i]["line"][0]) or free(i, segs[i]["line"][-1])]
+        if not dropped:
+            break
+        for i in dropped:            # drop after the pass, so the result does not depend on the order
+            alive[i] = False
+        rep.count("is_sewers_skipped", len(dropped))
+        rep.count("conduits_read", -len(dropped))
+        gone = set(dropped)
+        todo = [i for i in todo if i not in gone]
+    kept = [i for i in cand if alive[i]]
+    if kept:
+        rep.count("is_sewers_kept", len(kept))
+        rep.is_kept_ids = [str(segs[i]["pid"]) for i in kept]
+    return [s for i, s in enumerate(segs) if alive[i]]
+
+
 def _project(p, a, b):
     """Nearest point of segment a-b to p: (distance, t in [0, 1], point)."""
     dx, dy = b[0] - a[0], b[1] - a[1]
@@ -424,6 +495,7 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
     std = sorted(int(x) for x in cfg.get("standard_dn", {}).get("list", [150]))
     codes = cfg.get("codes", {})
     assumed = cfg.get("assumed", {})
+    overflow_codes = {str(x).strip().upper() for x in cfg.get("overflow", {}).get("maintype_codes", ["O", "OS"])}
     rep = ImportReport()
     tol = float(opt.snap_tolerance_m)
 
@@ -547,6 +619,7 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
     # ---- sewer segments: parse ----------------------------------------------------------------
     segs: list = []
     pipe_ids: set = set()
+    type_codes = codes.get("sewer_type", {})
     for row in sewers:
         pid = to_id(get(row, "pipe_id"))
         line = _line(row)
@@ -556,6 +629,11 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
             rep.count("status_skipped")
             rep.status_skipped[scode] = rep.status_skipped.get(scode, 0) + 1
             continue
+        is_coded = False
+        if not opt.import_is_sewers:
+            raw = get(row, "sewer_type")
+            is_coded = (not blank(raw) and
+                        (type_codes.get(code_of(raw)) or type_codes.get(str(raw).strip().upper())) == "is")
         if not pid:
             rep.count("conduits_skipped")
             rep.warn("PIPE_NO_ID", "conduit", "", f"sewer without {fm.pipe_id} skipped")
@@ -571,7 +649,9 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
         pipe_ids.add(pid)
         rep.count("conduits_read")
         segs.append({"pid": pid, "row": row, "line": line, "us_id": to_ref_id(get(row, "us_node")),
-                     "ds_id": to_ref_id(get(row, "ds_node")), "ends": [None, None], "status": status})
+                     "ds_id": to_ref_id(get(row, "ds_node")), "ends": [None, None], "status": status, "is_coded": is_coded})
+    if not opt.import_is_sewers:
+        segs = _prune_is_stubs(segs, grid, tol, float(opt.tee_tolerance_m), rep)
 
     # ---- connectivity by geometry ---------------------------------------------------------------
     # 1. segment end within tolerance of a chamber, else of a connection point
@@ -675,6 +755,10 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
             cums[si] = cum
 
         def free_by_design(si, e):
+            # an IS / IO end away from its chamber is a free upstream end, except for an IS-coded pipe that the stub
+            # prune kept (import_is_sewers off) because BOTH its ends connect: that end joins what it touches
+            if segs[si].get("is_coded"):
+                return False
             return stype_of(segs[si]["row"]) in ("is", "io") and segs[si]["ends"][1 - e] in ac_ids
 
         def find_tee(pt, skip):
@@ -832,26 +916,60 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
             singles.append((e_id, rest[0][0], rest[0][1], c))
         rep.count("tee_mains", len(by_t))
         rep.diagnostics.append(f"Tees: {len(tees)} branch end(s) joined mid-line to {len(by_t)} sewer(s).")
+    # 3c. Self-loops: an unsplit sewer whose two ends landed on one node (shorter than the snap tolerance, or
+    # a loop back to the same chamber, or both ends teed at one point) cannot be a conduit. It is dropped here,
+    # before the topology is built; the node keeps its other sewers.
+    parent_n: dict = {}
+    for s in segs:
+        parent_n[s["parent"]] = parent_n.get(s["parent"], 0) + 1
+    dropped: set = set()
+    for si, s in enumerate(segs):
+        if s["ends"][0] is not None and s["ends"][0] == s["ends"][1] and parent_n[s["parent"]] == 1:
+            dropped.add(si)
+            s["drop"] = True
+    for si in sorted(dropped):
+        s = segs[si]
+        nid = s["ends"][0]
+        rep.count("self_loops_dropped")
+        rep.warn("SELF_LOOP", "conduit", s["pid"], f"both ends at node {nid}; length {_fmt(_length(s['line']), 2)} m: "
+                 "not imported", xy=node_pos.get(nid))
+    for nid in {segs[si]["ends"][0] for si in dropped}:
+        if node_ref.get(nid) is not None or nid not in nodes or nid in tee_nodes:
+            continue                     # chambers / connection points / tee joints stay
+        n_left = sum(1 for si, s in enumerate(segs) if si not in dropped for n in s["ends"] if n == nid)
+        if n_left == 0:                  # a junction / dangling node only the dropped sewer touched
+            rep.count("dangling_ends" if nodes[nid].get("notes") == "dangling end" else "junction_nodes", -1)
+            del nodes[nid], node_pos[nid], node_ref[nid]
+        elif n_left == 1 and nodes[nid].get("notes") == "segment junction":
+            nodes[nid]["notes"] = "dangling end"      # one sewer end left: no longer a junction
+            rep.count("junction_nodes", -1)
+            rep.count("dangling_ends")
+            multis = [m for m in multis if m[0] != nid]
     parents: dict = {}
     for si, s in enumerate(segs):
-        parents.setdefault(s["parent"], []).append(si)
+        if si not in dropped:
+            parents.setdefault(s["parent"], []).append(si)
     tee_by_seg: dict = {}
     for si, e in tee_ends:
-        tee_by_seg.setdefault(si, set()).add(e)
+        if si not in dropped:
+            tee_by_seg.setdefault(si, set()).add(e)
     node_segs: dict = {}
     for si, s in enumerate(segs):
+        if si in dropped:
+            continue
         for e in (0, 1):
             node_segs.setdefault(s["ends"][e], []).append((si, e))
 
     # ---- direction ----------------------------------------------------------------------------
-    up_end: dict = {}                # segment index -> index (0/1) of its upstream end
+    up_end: dict = {si: 0 for si in dropped}      # segment index -> index (0/1) of its upstream end
 
     def ref_of(si, e):
         return node_ref.get(segs[si]["ends"][e])
 
     groups: dict = {}
     for si, s in enumerate(segs):
-        groups.setdefault((s["us_id"], s["ds_id"]), []).append(si)
+        if si not in dropped:
+            groups.setdefault((s["us_id"], s["ds_id"]), []).append(si)
     for (us_id, ds_id), members in groups.items():
         mset = set(members)
         queue: list = []
@@ -875,10 +993,22 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
                 node = segs[si]["ends"][e_here]
                 if node_ref.get(node) in idset and node_ref.get(node):
                     continue
-                for sj, e in node_segs.get(node, ()):
-                    if sj in mset and sj not in up_end:
-                        up_end[sj] = e if as_up else 1 - e
-                        queue.append(sj)
+                # Only an unambiguous continuation is followed. At a node where several unoriented sewers of the
+                # group meet (a branch carrying the same manhole ids as the main, at a segment joint or tee) the
+                # sewer split from the same GIS feature is the continuation; otherwise none is guessed and the
+                # neighbour / dead-end / tee rules decide.
+                at_node = [(sj, e) for sj, e in node_segs.get(node, ()) if sj in mset and sj != si]
+                cands = [(sj, e) for sj, e in at_node if sj not in up_end]
+                if len(at_node) > 1:
+                    same = [(sj, e) for sj, e in cands if segs[sj]["parent"] == segs[si]["parent"]]
+                    # else the one whose far end is attached (a stub's far end is a free dangling end)
+                    cands = same or [(sj, e) for sj, e in cands
+                                     if node_ref.get(segs[sj]["ends"][1 - e]) is not None
+                                     or len(node_segs.get(segs[sj]["ends"][1 - e], ())) >= 2]
+                if len(cands) == 1:
+                    sj, e = cands[0]
+                    up_end[sj] = e if as_up else 1 - e
+                    queue.append(sj)
     for si in up_end:
         segs[si]["why"] = "ids"
 
@@ -897,15 +1027,23 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
                 votes = set()
                 for e in (0, 1):
                     has_in = has_out = False
+                    sole = True              # no other unoriented sewer at this node
                     for sj, ej in node_segs.get(s["ends"][e], ()):
-                        if sj == si or sj not in up_end:
+                        if sj == si:
+                            continue
+                        if sj not in up_end:
+                            sole = False
                             continue
                         if up_end[sj] == ej:
                             has_out = True
                         else:
                             has_in = True
-                    if has_in != has_out:
-                        votes.add(e if has_in else 1 - e)      # flows out of an inflow-only node / into an outflow-only one
+                    # flows INTO an outflow-only node; flows OUT of an inflow-only node only when this is the only
+                    # unoriented sewer there (else it may be one of several branches: ambiguous, order-dependent)
+                    if has_out and not has_in:
+                        votes.add(1 - e)
+                    elif has_in and not has_out and sole:
+                        votes.add(e)
                 if len(votes) == 1:
                     up_end[si] = votes.pop()
                     s["why"] = "neighbours"
@@ -1071,9 +1209,6 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
         if mismatch:
             rep.warn("ID_MISMATCH", "conduit", pid, f"{'; '.join(mismatch)}, but the sewer's manhole ids are "
                      f"{s['us_id'] or '(blank)'} -> {s['ds_id'] or '(blank)'}")
-        if us == ds:
-            rep.warn("SELF_LOOP", "conduit", pid, f"US and DS node are both {us}")
-
         # levels, length, grade (read and filled in the pre-pass above)
         rc = recs[idxs[0]]
         ui, di, glen, length, fgrade = rc["ui"], rc["di"], rc["glen"], rc["length"], rc["fgrade"]
@@ -1138,6 +1273,10 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
         if not blank(plan):
             extra.append(f"PLANSET={str(plan).strip()}")
         notes = extra + notes
+        ov = code_of(get(row, "sewer_type"))
+        if ov and ov in overflow_codes:
+            notes.append(f"{OVERFLOW_NOTE} (MAINTYPE {ov})")
+            rep.count("overflow_pipes")
 
         if sewer_type == "io":
             cp_has_io.update(cp_by_node[n] for n in (us, ds) if n in cp_by_node)
@@ -1224,6 +1363,8 @@ def build_model(access_chambers: Iterable[dict], connection_points: Iterable[dic
     if still:
         ngrid = _SegGrid(10.0, NEAR_MISS_M)
         for si, s in enumerate(segs):
+            if si in dropped:
+                continue
             for k, (a, b) in enumerate(zip(s["line"], s["line"][1:])):
                 ngrid.add((si, k), a, b)
         for nid, msegs, pt, si, e in still:
@@ -1510,6 +1651,8 @@ def _report_tee_cycles(segs: list, up_end: dict, tee_nodes: set, tee_by_seg: dic
         return
     succ: dict = {}
     for si, s in enumerate(segs):
+        if s.get("drop"):
+            continue
         up = up_end[si]
         succ.setdefault(s["ends"][up], []).append(s["ends"][1 - up])
     branches: dict = {}

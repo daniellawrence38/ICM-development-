@@ -642,6 +642,98 @@ def test_is_sewer_tee_downstream_free_upstream_is_end(tmp_path):
         assert c["M"]["length_m"] == pytest.approx(60) and c["M~2"]["length_m"] == pytest.approx(40)
 
 
+def test_is_sewers_not_imported_when_option_off():
+    """import_is_sewers=False: IS stubs (a free end) are dropped before any joining, so the main is not split."""
+    acs = [ac("A", 0, 0), ac("B", 100, 0)]
+    main = tseg("M", [(0, 0), (100, 0)], "A", "B", 20.0, 19.0, LENGTH=100.0)
+    is1 = tseg("IS1", [(60, 10), (60, 0.3)], None, None, 20.5, 19.8, MAINTYPE="E- inspection shaft")
+    is2 = tseg("IS2", [(30, 10), (30, 0.2)], None, None, 20.5, 19.8, MAINTYPE="IS")
+    model, rep = build_model(acs, [], [main, is1, is2], options=ImportOptions(import_is_sewers=False))
+    assert [c["conduit_id"] for c in model["conduits"]] == ["M"]
+    assert sorted(n["node_id"] for n in model["nodes"]) == ["A", "B"]
+    assert rep.counts["is_sewers_skipped"] == 2 and rep.counts["conduits_read"] == 1
+    assert "is_sewers_kept" not in rep.counts
+    lines = rep.summary_lines()
+    assert any("Skipped 2 IS (inspection shaft) stub sewer(s) with a free end: not imported "
+               "(option 'Import IS sewers' off)." in line for line in lines)
+    assert not any(line.startswith("Kept") for line in lines)
+    model, rep = build_model(acs, [], [main, is1, is2])                       # default: imported (unchanged)
+    assert len(model["conduits"]) == 5 and "is_sewers_skipped" not in rep.counts
+
+
+OFF = ImportOptions(import_is_sewers=False)
+
+
+def test_is_pipe_between_chambers_kept_when_option_off():
+    acs = [ac("A", 0, 0), ac("B", 50, 0), ac("C", 100, 0)]
+    retic = tseg("R1", [(0, 0), (50, 0)], "A", "B", 20.0, 19.5)
+    isp = tseg("IS1", [(50, 0), (100, 0)], "B", "C", 19.5, 19.0, MAINTYPE="E- inspection shaft")
+    model, rep = build_model(acs, [], [retic, isp], options=OFF)
+    c = by_id(model["conduits"], "conduit_id")
+    assert sorted(c) == ["IS1", "R1"]
+    assert c["IS1"]["us_node_id"] == "B" and c["IS1"]["ds_node_id"] == "C"
+    assert rep.counts["is_sewers_kept"] == 1 and "is_sewers_skipped" not in rep.counts
+    assert rep.is_kept_ids == ["IS1"]
+    assert any("Kept 1 IS-coded sewer(s) connected at both ends (they carry flow): IS1" in x
+               for x in rep.summary_lines())
+
+
+def test_is_pipe_teeing_into_main_kept_when_option_off():
+    acs = [ac("A", 0, 0), ac("B", 100, 0), ac("C", 40, 20)]
+    main = tseg("M", [(0, 0), (100, 0)], "A", "B", 20.0, 19.0, LENGTH=100.0)
+    isp = tseg("IS1", [(40, 20), (40, 0.2)], "C", None, 21.0, 20.5, MAINTYPE="IS")
+    model, rep = build_model(acs, [], [main, isp], options=OFF)
+    # kept because both ends connect, and its downstream end is teed into the main (not left as a free end)
+    assert sorted(c["conduit_id"] for c in model["conduits"]) == ["IS1", "M", "M~2"]
+    c = by_id(model["conduits"], "conduit_id")
+    assert c["IS1"]["us_node_id"] == "C" and c["IS1"]["ds_node_id"] == c["M"]["ds_node_id"] == c["M~2"]["us_node_id"]
+    assert "is_sewers_skipped" not in rep.counts
+    assert rep.counts["is_sewers_kept"] == 1 and rep.is_kept_ids == ["IS1"]
+
+
+def test_is_stub_chain_dropped_from_free_end_inwards():
+    acs = [ac("A", 0, 0), ac("B", 100, 0)]
+    main = tseg("M", [(0, 0), (100, 0)], "A", "B", 20.0, 19.0, LENGTH=100.0)
+    outer = tseg("OUT", [(60, 20), (60, 10)], None, None, 21.0, 20.8, MAINTYPE="IS")
+    inner = tseg("INN", [(60, 10), (60, 0.2)], None, None, 20.8, 20.5, MAINTYPE="IS")
+    model, rep = build_model(acs, [], [main, outer, inner], options=OFF)
+    assert [c["conduit_id"] for c in model["conduits"]] == ["M"]
+    assert rep.counts["is_sewers_skipped"] == 2 and "is_sewers_kept" not in rep.counts
+
+
+def test_is_stub_near_but_beyond_snap_of_another_stub_dropped():
+    acs = [ac("A", 0, 0), ac("B", 100, 0)]
+    main = tseg("M", [(0, 0), (100, 0)], "A", "B", 20.0, 19.0, LENGTH=100.0)
+    s1 = tseg("S1", [(60, 20), (60, 0.2)], None, None, 21.0, 20.5, MAINTYPE="IS")
+    # free end 0.4 m from S1's free end, tolerance is 0.1 m: not connected, both dropped (S2's downstream is free too)
+    s2 = tseg("S2", [(60.4, 20), (60.4, 40)], None, None, 21.0, 20.5, MAINTYPE="IS")
+    model, rep = build_model(acs, [], [main, s1, s2], options=OFF)
+    assert [c["conduit_id"] for c in model["conduits"]] == ["M"]
+    assert rep.counts["is_sewers_skipped"] == 2
+
+
+def test_is_prune_is_fast_on_large_grid():
+    import time
+    segs, acs = [], []
+    for i in range(5600):
+        x, y = (i % 80) * 20.0, (i // 80) * 20.0
+        segs.append(tseg(f"R{i}", [(x, y), (x + 10, y)], None, None, 20.0, 19.0))
+    for i in range(1400):
+        x, y = (i % 80) * 20.0 + 5, (i // 80) * 20.0 + 6
+        segs.append(tseg(f"IS{i}", [(x, y), (x, y + 4.9)], None, None, 20.0, 19.0, MAINTYPE="IS"))
+    prepared = [dict(s, line=s[GEOM], is_coded=s["MAINTYPE"] == "IS", pid=s["ID"]) for s in segs]
+    t0 = time.perf_counter()
+    out = imp._prune_is_stubs(prepared, imp._Grid(0.1), 0.1, 0.5, imp.ImportReport())
+    dt = time.perf_counter() - t0
+    assert len(out) == 5600 and dt < 2.0
+
+
+def test_import_is_sewers_option_from_template():
+    assert ImportOptions.from_config({"options": {"import_is_sewers": False}}).import_is_sewers is False
+    assert ImportOptions.from_config({"options": {}}).import_is_sewers is True
+    assert ImportOptions.from_config().import_is_sewers is True                # bundled template
+
+
 # ---------------------------------------------------------------- surface interpolation
 
 def test_surface_interpolated_at_segment_junction():
@@ -1294,3 +1386,191 @@ def test_grade_mismatch_listed_only_above_fall_threshold():
     assert rep.counts["grade_rounding"] == 1
     assert "1 sewer(s) have a levels / FLOW_GRADE grade difference > 10 % but < 50 mm of fall (rounding); not listed" \
         in rep.diagnostics
+
+
+# ---------------------------------------------------------------- self-loops are never emitted
+
+def _no_self_loops(model):
+    return [c["conduit_id"] for c in model["conduits"] if c["us_node_id"] == c["ds_node_id"]]
+
+
+def test_short_segment_between_free_ends_is_dropped_junction_keeps_others():
+    # P1 and P2 meet a 0.3 m stub S whose two ends both cluster to the same junction (J114 shape)
+    acs = [ac("A", 0, 0), ac("B", 200, 0), ac("C", 100, 50)]
+    sew = [tseg("P1", [(0, 0), (100, 0)], "A", None, 10.0, 9.0),
+           tseg("S", [(100, 0), (100.3, 0)], None, None, 9.0, 8.99),
+           tseg("P2", [(100.3, 0), (200, 0)], None, "B", 9.0, 8.0),
+           tseg("P3", [(100, 50), (100.2, 0.1)], "C", None, 10.0, 9.1)]
+    model, rep = build_model(acs, [], sew)
+    assert _no_self_loops(model) == []
+    assert sorted(c["conduit_id"] for c in model["conduits"]) == ["P1", "P2", "P3"]
+    assert rep.counts["self_loops_dropped"] == 1
+    w = [w for w in rep.warnings if w.code == "SELF_LOOP"]
+    assert len(w) == 1 and w[0].object_id == "S" and "both ends at node J1" in w[0].message \
+        and "not imported" in w[0].message
+    n = by_id(model["nodes"], "node_id")
+    c = by_id(model["conduits"], "conduit_id")
+    assert c["P1"]["ds_node_id"] == c["P2"]["us_node_id"] == c["P3"]["ds_node_id"] == "J1" and "J1" in n
+    assert any("self-loop" in x for x in rep.summary_lines(0))
+
+
+def test_orphan_junction_of_dropped_segment_is_removed():
+    acs = [ac("A", 0, 0), ac("B", 50, 0)]
+    sew = [tseg("P1", [(0, 0), (50, 0)], "A", "B", 10.0, 9.0),
+           tseg("S", [(300, 300), (300.2, 300)], None, None, 9.0, 8.99)]
+    model, rep = build_model(acs, [], sew)
+    assert [c["conduit_id"] for c in model["conduits"]] == ["P1"]
+    assert sorted(n["node_id"] for n in model["nodes"]) == ["A", "B"]
+    assert rep.counts["self_loops_dropped"] == 1 and rep.counts.get("junction_nodes", 0) == 0
+
+
+def test_both_ends_snapped_to_same_chamber_is_dropped():
+    acs = [ac("A", 0, 0), ac("B", 100, 0)]
+    sew = [tseg("P1", [(0, 0), (100, 0)], "A", "B", 10.0, 9.0),
+           tseg("LOOP", [(0, 0), (0, 5), (3, 5), (0.2, 0.1)], "A", "A", 10.0, 9.9),
+           tseg("TINY", [(100, 0), (100.2, 0)], "B", "B", 9.0, 8.99)]
+    model, rep = build_model(acs, [], sew)
+    assert _no_self_loops(model) == [] and [c["conduit_id"] for c in model["conduits"]] == ["P1"]
+    assert rep.counts["self_loops_dropped"] == 2
+    assert sorted(w.object_id for w in rep.warnings if w.code == "SELF_LOOP") == ["LOOP", "TINY"]
+
+
+def test_short_branch_with_both_ends_teed_at_one_point_is_dropped():
+    acs = [ac("A", 0, 0), ac("B", 100, 0)]
+    sew = [tseg("M", [(0, 0), (100, 0)], "A", "B", 10.0, 9.0),
+           tseg("BR", [(50, 0.1), (50.2, 0.1)], None, None, 9.6, 9.59)]
+    model, rep = build_model(acs, [], sew)
+    assert _no_self_loops(model) == []
+    assert "BR" not in {c["conduit_id"] for c in model["conduits"]}
+    assert rep.counts["self_loops_dropped"] == 1
+    c = by_id(model["conduits"], "conduit_id")
+    assert c["M"]["us_node_id"] == "A" and c["M~2"]["ds_node_id"] == "B" and c["M"]["ds_node_id"] == c["M~2"]["us_node_id"]
+
+
+def test_no_self_loop_for_ordinary_model():
+    acs, sew = sample_rows()
+    model, rep = build_model(acs, [], sew)
+    assert rep.counts.get("self_loops_dropped", 0) == 0 and "SELF_LOOP" not in codes_of(rep)
+    assert not any("self-loop" in x for x in rep.summary_lines(0))
+
+
+# ---------------------------------------------------------------- orientation around segment junctions / tees
+
+def _orient_world(branch_ids, s2_reversed=True, s3_reversed=False, tee_x=250.0):
+    """Main A -> B in three GIS segments (S2, optionally S3, digitised against the flow). Branches BJ1 / BJ2
+    end exactly at the segment joints (3-end clusters), BT mid-segment on S3 (a tee); all are digitised towards
+    the main. branch_ids: (us, ds) carried by the branches ("blank" or "same" as the main)."""
+    bus, bds = (None, None) if branch_ids == "blank" else ("A", "B")
+    acs = [ac("A", 0, 0), ac("B", 300, 0)]
+    s2 = [(200, 0), (100, 0)] if s2_reversed else [(100, 0), (200, 0)]
+    s3 = [(300, 0), (200, 0)] if s3_reversed else [(200, 0), (300, 0)]
+    sew = [seg("S1", [(0, 0), (100, 0)], "A", "B", 10.0, 9.7),
+           seg("S2", s2, "A", "B", 9.7, 9.4),
+           seg("S3", s3, "A", "B", 9.4, 9.1),
+           seg("BJ1", [(100, 50), (100, 0)], bus, bds, 9.9, 9.75),
+           seg("BJ2", [(200, -50), (200, 0)], bus, bds, 9.7, 9.5),
+           seg("BT", [(tee_x, 40), (tee_x, 0)], bus, bds, 9.5, 9.3)]
+    return acs, sew
+
+
+@pytest.mark.parametrize("branch_ids", ["blank", "same"])
+@pytest.mark.parametrize("s2_rev,s3_rev", [(False, False), (True, False), (True, True), (False, True)])
+def test_orientation_main_flows_a_to_b_and_branches_flow_into_main(branch_ids, s2_rev, s3_rev):
+    acs, sew = _orient_world(branch_ids, s2_rev, s3_rev)
+    model, rep = build_model(acs, [], sew)
+    assert _no_self_loops(model) == []
+    cs = model["conduits"]
+    main = [c for c in cs if c["asset_id"] in ("S1", "S2", "S3")]
+    assert len(main) == 4          # S3 is split at the tee
+    # every main piece flows towards B: walk from A, each piece's ds is the next piece's us
+    here, seen = "A", []
+    for _ in range(len(main)):
+        nxt = [c for c in main if c["us_node_id"] == here and c["conduit_id"] not in seen]
+        assert len(nxt) == 1, (here, [(c["conduit_id"], c["us_node_id"], c["ds_node_id"]) for c in main])
+        seen.append(nxt[0]["conduit_id"])
+        here = nxt[0]["ds_node_id"]
+    assert here == "B"
+    mnodes = {c["us_node_id"] for c in main} | {c["ds_node_id"] for c in main}
+    for c in cs:
+        if c["asset_id"].startswith("B"):
+            assert c["ds_node_id"] in mnodes and c["us_node_id"] not in mnodes, (c["conduit_id"], c)
+    assert "DIRECTION_UNKNOWN" not in codes_of(rep)
+
+
+def _check_main_and_branches(model, main_ids=("S1", "S2", "S3"), branch_prefix=("BJ", "BT"), n_main=4):
+    cs = model["conduits"]
+    main = [c for c in cs if c["asset_id"] in main_ids]
+    assert len(main) == n_main
+    here, seen = "A", []
+    for _ in range(len(main)):
+        nxt = [c for c in main if c["us_node_id"] == here and c["conduit_id"] not in seen]
+        assert len(nxt) == 1, (here, [(c["conduit_id"], c["us_node_id"], c["ds_node_id"]) for c in main])
+        seen.append(nxt[0]["conduit_id"])
+        here = nxt[0]["ds_node_id"]
+    assert here == "B"
+    mnodes = {c["us_node_id"] for c in main} | {c["ds_node_id"] for c in main}
+    for c in cs:
+        if c["asset_id"].startswith(branch_prefix):
+            assert c["ds_node_id"] in mnodes and c["us_node_id"] not in mnodes, (c["conduit_id"], c)
+
+
+def _orders(n):
+    import random
+    yield list(range(n))
+    yield list(range(n))[::-1]
+    for k in range(20):
+        idx = list(range(n))
+        random.Random(k).shuffle(idx)
+        yield idx
+
+
+@pytest.mark.parametrize("branch_ids", ["blank", "same"])
+@pytest.mark.parametrize("s2_rev,s3_rev", [(False, False), (True, False), (True, True), (False, True)])
+def test_orientation_is_independent_of_read_order(branch_ids, s2_rev, s3_rev):
+    acs, sew = _orient_world(branch_ids, s2_rev, s3_rev)
+    for order in _orders(len(sew)):
+        model, rep = build_model(acs, [], [sew[i] for i in order])
+        _check_main_and_branches(model)
+        assert "DIRECTION_UNKNOWN" not in codes_of(rep), order
+
+
+@pytest.mark.parametrize("branch_ids", ["blank", "same"])
+def test_orientation_two_segment_branch_into_segment_joint_any_order(branch_ids):
+    # the branch is itself digitised in two pieces (one against the flow), so its far end at the joint is
+    # attached to another branch segment rather than free
+    acs, sew = _orient_world(branch_ids)
+    bus, bds = (None, None) if branch_ids == "blank" else ("A", "B")
+    sew = [x for x in sew if x["ID"] != "BJ1"] + [
+        seg("BL1", [(100, 50), (100, 100)], bus, bds, 9.95, 9.9),
+        seg("BL2", [(100, 50), (100, 0)], bus, bds, 9.9, 9.75)]
+    for order in _orders(len(sew)):
+        model, rep = build_model(acs, [], [sew[i] for i in order])
+        _check_main_and_branches(model)
+        c = by_id(model["conduits"], "conduit_id")
+        assert c["BL2"]["us_node_id"] == c["BL1"]["ds_node_id"] and c["BL2"]["ds_node_id"] == c["S1"]["ds_node_id"], order
+
+
+def test_overflow_pipes_marked_in_notes_and_summary():
+    assert imp.OVERFLOW_NOTE == "overflow pipe"
+    acs = [ac("A", 0, 0), ac("B", 10, 0), ac("C", 20, 0), ac("D", 30, 0)]
+    rows = [pipe("R1", [(0, 0), (10, 0)], "A", "B"),
+            pipe("OS1", [(10, 0), (20, 0)], "B", "C", MAINTYPE="OS- overflow storage"),
+            pipe("O1", [(20, 0), (30, 0)], "C", "D", MAINTYPE="O- overflow")]
+    model, rep = build_model(acs, [], rows)
+    c = by_id(model["conduits"], "conduit_id")
+    assert "overflow pipe" not in (c["R1"]["notes"] or "")
+    assert "overflow pipe (MAINTYPE OS)" in c["OS1"]["notes"] and "overflow pipe (MAINTYPE O)" in c["O1"]["notes"]
+    assert c["OS1"]["sewer_type"] == "reticulation"
+    assert rep.counts["overflow_pipes"] == 2
+    assert any(l.startswith("2 overflow pipe(s) (MAINTYPE O / OS) marked: they carry flow only when pumps fail")
+               for l in rep.summary_lines())
+
+
+def test_split_overflow_pipe_pieces_all_carry_the_note():
+    acs, sew = tee_world(lambda x, off: [(x, 20), (x, off)])
+    sew[0]["MAINTYPE"] = "OS- overflow storage"
+    model, _rep = build_model(acs, [], sew)
+    c = by_id(model["conduits"], "conduit_id")
+    assert sorted(c) == ["BR", "M", "M~2"]
+    assert all("overflow pipe (MAINTYPE OS)" in c[k]["notes"] for k in ("M", "M~2"))
+    assert "overflow pipe" not in (c["BR"]["notes"] or "")

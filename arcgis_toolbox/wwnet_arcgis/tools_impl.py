@@ -98,7 +98,8 @@ def import_sewer_data(arcpy, msgs: Messages, ac_layer, cp_layer, sewer_layer, ou
                       fields: dict | None = None, snap_tolerance: float | None = None,
                       grade_source: str | None = None, use_selected: bool = False,
                       add_to_map: bool = True, native=None, tee_tolerance: float | None = None,
-                      load_connection_points: bool = True, cp_load_search_m: float | None = None) -> dict:
+                      load_connection_points: bool = True, cp_load_search_m: float | None = None,
+                      import_is_sewers: bool = True) -> dict:
     """Water Corporation gravity sewer layers -> new WWNet GeoPackage (see arcgis_toolbox/README.md).
 
     `*_layer` are map layers / paths / names; `fields` maps role -> source field name (missing roles
@@ -116,12 +117,12 @@ def import_sewer_data(arcpy, msgs: Messages, ac_layer, cp_layer, sewer_layer, ou
     with gpenv.quiet(arcpy):
         return _import_sewer_body(arcpy, msgs, imp, native, out_path, exists, overwrite, ac_layer, cp_layer,
                                   sewer_layer, fields, snap_tolerance, grade_source, use_selected, add_to_map,
-                                  tee_tolerance, load_connection_points, cp_load_search_m)
+                                  tee_tolerance, load_connection_points, cp_load_search_m, import_is_sewers)
 
 
 def _import_sewer_body(arcpy, msgs, imp, native, out_path, exists, overwrite, ac_layer, cp_layer, sewer_layer,
                        fields, snap_tolerance, grade_source, use_selected, add_to_map, tee_tolerance,
-                       load_connection_points, cp_load_search_m) -> dict:
+                       load_connection_points, cp_load_search_m, import_is_sewers=True) -> dict:
     si = sewer_import
     cfg = imp.load_template()
     fmap = imp.FieldMap.from_config(cfg).with_overrides(**{k: (v or "") for k, v in (fields or {}).items()
@@ -130,7 +131,8 @@ def _import_sewer_body(arcpy, msgs, imp, native, out_path, exists, overwrite, ac
                                          tee_tolerance_m=tee_tolerance,
                                          load_connection_points=bool(load_connection_points),
                                          cp_load_search_m=(float(cp_load_search_m) if cp_load_search_m is not None
-                                                           else None))
+                                                           else None),
+                                         import_is_sewers=bool(import_is_sewers))
     if cp_layer is not None and not fmap.cp_id:
         raise RuntimeError("Choose the connection point ID field.")
     if not fmap.ac_id or not fmap.pipe_id:
@@ -612,7 +614,7 @@ def import_network_data(arcpy, msgs: Messages, ac_layer, cp_layer, sewer_layer, 
                         wet_well_distance: float | None = None, include_not_in_use: bool = False,
                         register: str | None = None, register_config: str | None = None,
                         join_dangling: bool = True, join_distance: float | None = 5.0,
-                        add_to_map: bool = True, native=None) -> dict:
+                        add_to_map: bool = True, native=None, import_is_sewers: bool = True) -> dict:
     """Import Sewer Data, Import Pressure Data (optional), Join Dangling Sewer Ends (optional) and Import Pump
     Station Data (optional) in one run. Order matters: pressure before join (the inlet sewer's dead end at a pump
     station becomes the wet well; wet_well nodes are never dangling-join candidates and rising mains are not in
@@ -634,7 +636,7 @@ def import_network_data(arcpy, msgs: Messages, ac_layer, cp_layer, sewer_layer, 
     try:
         sew = import_sewer_data(arcpy, msgs, ac_layer, cp_layer, sewer_layer, out_path, fields, snap_tolerance,
                                 grade_source, use_selected, False, native, tee_tolerance,
-                                load_connection_points, cp_load_search_m)
+                                load_connection_points, cp_load_search_m, import_is_sewers)
     except Exception as exc:  # noqa: BLE001
         msgs.warn(f"ERROR: Sewer import failed: {exc}")
         msgs.warn("ERROR: Import Network Data stopped: the pressure, join and register steps were not run.")
@@ -1226,10 +1228,22 @@ def verify_setup(msgs: Messages) -> bool:
 
 # ------------------------------------------------------------- ICM export
 
+def _export_warnings_and_connectivity(msgs: Messages, data: dict) -> None:
+    """Warnings, then the connectivity lines (shared by the full export and the report-only export)."""
+    for w in data["warnings"]:
+        msgs.warn(w)
+    cn = data["connectivity"]
+    for i, line in enumerate(cn["lines"]):
+        (msgs.warn if i == 0 and cn["sewers_ok"] < cn["sewers"] else msgs.info)(line)
+
+
 def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
-               out_sr_label: str = "GDA2020 / MGA zone 50 (EPSG:7850)", dem: str | None = None) -> dict:
+               out_sr_label: str = "GDA2020 / MGA zone 50 (EPSG:7850)", dem: str | None = None,
+               gravity_only: bool = False, report_only: bool = False) -> dict:
     """Write <stem>_ICM.gdb (ICM_Nodes, ICM_Conduits incl. rising mains, ICM_Pumps when there are pumps),
-    the same tables as CSV (+ pump head-discharge tables) and an import-notes file to out_folder."""
+    the same tables as CSV (+ pump head-discharge tables), a connectivity report CSV and an import-notes
+    file to out_folder. gravity_only: see icm_export.build. report_only: write only the connectivity CSV
+    (no geodatabase, no ICM CSV or notes, no DEM fill); existing ICM files are left untouched."""
     import time
     from . import icm_export, sewer_import
     t0 = t = time.perf_counter()
@@ -1244,10 +1258,19 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
     if not gpkg_path or not os.path.isfile(gpkg_path):
         raise RuntimeError(f"Model not found: {gpkg_path}")
     os.makedirs(out_folder, exist_ok=True)
-    data = icm_export.build(gpkg_path)
+    data = icm_export.build(gpkg_path, gravity_only=gravity_only)
     if not data["nodes"] or not data["conduits"]:
         raise RuntimeError("The model has no nodes or no conduits to export.")
     lap("read model")
+    if report_only:
+        stem = icm_export.safe_stem(gpkg_path)
+        conn_csv = os.path.join(out_folder, f"{stem}_ICM_connectivity.csv")
+        icm_export.write_csv(conn_csv, icm_export.CONNECTIVITY_FIELDS, data["connectivity"]["rows"])
+        _export_warnings_and_connectivity(msgs, data)
+        msgs.info(f"Connectivity report (every dead end, closed loop, isolated node and outfall): {conn_csv}")
+        msgs.info("Report only: no ICM files were written (no geodatabase, ICM CSV or import notes).")
+        return {"gdb": None, "nodes_csv": None, "conduits_csv": None, "connectivity_csv": conn_csv,
+                "pumps_csv": None, "head_discharge_csv": None, "subcatchments_csv": None, "notes": None, **data}
     if dem:
         filled, nodata = icm_export.fill_ground_from_dem(arcpy, msgs, data["nodes"],
                                                          gpkg.table_path(gpkg_path, "wwn_nodes"), dem)
@@ -1332,6 +1355,8 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
                     hd_csv = path
             elif os.path.isfile(path):
                 os.remove(path)
+        conn_csv = os.path.join(out_folder, f"{stem}_ICM_connectivity.csv")
+        icm_export.write_csv(conn_csv, icm_export.CONNECTIVITY_FIELDS, data["connectivity"]["rows"])
         notes = os.path.join(out_folder, f"{stem}_ICM_import_notes.txt")
         with open(notes, "w", encoding="utf-8") as fh:
             fh.write(icm_export.notes_text(gpkg_path, out_sr_label, gdb, nodes_csv, conduits_csv, data["warnings"],
@@ -1347,8 +1372,8 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
                       f"trade flow {lo['trade_flow_lps']:.2f} L/s (trade profile {icm_export.TRADE_PROFILE}), "
                       f"additional foul flow {lo['additional_foul_flow_lps']:.2f} L/s; ADWF {lo['adwf_lps']:.2f} L/s. "
                       "Set the per capita flow and diurnal factors in ICM's Waste Water / Trade Waste events.")
-        for w in data["warnings"]:
-            msgs.warn(w)
+        _export_warnings_and_connectivity(msgs, data)
+        msgs.info(f"Connectivity report (every dead end, closed loop, isolated node and outfall): {conn_csv}")
         msgs.info(f"Geodatabase: {gdb}")
         msgs.info(f"CSV: {nodes_csv} ; {conduits_csv}" + "".join(f" ; {x}" for x in (pumps_csv, hd_csv, subs_csv)
                                                                   if x))
@@ -1364,6 +1389,7 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
         msgs.info("Timing ICM_Pumps: " + ", ".join(f"{k} {pump_tm.get(k, 0.0):.1f} s" for k in tkeys))
     if sub_tm:
         msgs.info("Timing ICM_Subcatchments: " + ", ".join(f"{k} {sub_tm.get(k, 0.0):.1f} s" for k in tkeys))
-    return {"gdb": gdb, "nodes_csv": nodes_csv, "conduits_csv": conduits_csv, "pumps_csv": pumps_csv,
+    return {"gdb": gdb, "nodes_csv": nodes_csv, "conduits_csv": conduits_csv, "connectivity_csv": conn_csv,
+            "pumps_csv": pumps_csv,
             "head_discharge_csv": hd_csv, "subcatchments_csv": subs_csv, "notes": notes, **data}
 
