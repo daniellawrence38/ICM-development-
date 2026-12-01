@@ -1545,3 +1545,66 @@ def _export_icm_exchange(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
                                      gpkg_path=gpkg_path, srid=code, stem=stem, version=__version__,
                                      database=database, group=group or "WWNet")
 
+
+
+MAX_ICM_LINES = 30
+
+
+def import_icm_validation(arcpy, msgs: Messages, gpkg_path: str, csv_path: str, preview: bool = False,
+                          show_layer: bool = True) -> dict | None:
+    """ICM's validation messages (<stem>_ICM_validation.csv, written next to the ICM Exchange tables) -> the
+    model's Issues layer (source 'icm'): each ICM node / link / sub-catchment id is mapped back to a point of the
+    model (see icm_validation). `preview` reads and resolves without writing. Returns {"issues", "unresolved",
+    "stored"}, or None after an "ERROR:" warning (locked GeoPackage)."""
+    from . import icm_validation as iv
+    if not gpkg_path or not os.path.isfile(gpkg_path):
+        raise RuntimeError(f"The model {gpkg_path!r} does not exist.")
+    if not pressure_import.model_has_tables(gpkg_path):
+        raise RuntimeError(f"{gpkg_path} is not a WWNet model (no wwn_nodes / wwn_conduits tables).")
+    if not csv_path or not os.path.isfile(csv_path):
+        raise RuntimeError(f"ICM validation file not found: {csv_path}")
+    try:
+        rows = iv.read_validation_csv(csv_path)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    folder = os.path.dirname(os.path.abspath(csv_path))
+    if preview:
+        msgs.info("PREVIEW — nothing written.")
+    _, link_warnings = iv.link_index(folder)
+    for w in link_warnings:
+        msgs.warn(w)
+    issues, unresolved = iv.resolve(rows, gpkg_path, folder)
+    n = {s: sum(1 for i in issues if i["severity"] == s) for s in ("error", "warning", "info")}
+    placed = len(issues) - len(unresolved)
+    msgs.info(f"{len(issues)} ICM validation message(s): {n['error']} error(s), {n['warning']} warning(s), "
+              f"{n['info']} information; {placed} placed on the map; {len(unresolved)} unresolved.")
+    by_code = {}
+    for i in issues:
+        by_code[i["code"]] = by_code.get(i["code"], 0) + 1
+    if by_code:
+        msgs.info("By code: " + ", ".join(f"{c or '(none)'} x {k}" for c, k in sorted(by_code.items())))
+    shown = [i for i in issues if i["severity"] == "error"] + [i for i in issues if i["severity"] == "warning"]
+    for i in shown[:MAX_ICM_LINES]:
+        msgs.warn(("ERROR: " if i["severity"] == "error" else "")
+                  + f"{i['code']} {i['object_type']} {i['object_id']}: {i['message']}")
+    if len(shown) > MAX_ICM_LINES:
+        msgs.info(f"... {len(shown) - MAX_ICM_LINES} more error / warning message(s) in the Issues layer.")
+    if unresolved:
+        ids = sorted({f"{i['object_type']} {i['object_id']}".strip() for i in unresolved})
+        msgs.warn(f"Not found in the model (stored without a point): {', '.join(ids[:20])}"
+                  + (" ..." if len(ids) > 20 else ""))
+    result = {"issues": issues, "unresolved": unresolved, "stored": 0}
+    if preview:
+        msgs.info("Preview only: untick 'Preview only' to put the messages in the Issues layer.")
+        return result
+    try:
+        result["stored"] = iv.store(gpkg_path, issues)
+    except sqlite3.OperationalError as exc:
+        if _warn_if_locked(msgs, exc):
+            return None
+        raise
+    msgs.info(f"Stored {result['stored']} ICM message(s) in the model's Issues layer (source 'icm'; Check Model "
+              "and the other tools leave them alone; importing again replaces them).")
+    if show_layer:
+        _show_issues_layer(arcpy, msgs, gpkg_path)
+    return result

@@ -45,7 +45,8 @@ def test_selftest_report_and_steps(fake_arcpy, wwnet_exe, tmp_path):
     assert os.path.isfile(out / "selftest.gpkg")
     steps = _by(res)
     assert all(s["status"] in ("PASS", "WARN", "FAIL", "SKIP") for s in res["steps"])
-    for name in ("check model", "run design", "trace", "pipe capacity", "import diurnal profile", "export to ICM"):
+    for name in ("check model", "run design", "trace", "pipe capacity", "import diurnal profile", "export to ICM",
+                 "ICM Exchange files (demo)"):
         assert steps[name]["status"] in ("PASS", "WARN"), (name, steps[name])
     assert steps["pump station simulation"]["status"] in ("PASS", "WARN"), steps["pump station simulation"]
     assert steps["export to ICM (pump station)"]["status"] in ("PASS", "WARN"), steps["export to ICM (pump station)"]

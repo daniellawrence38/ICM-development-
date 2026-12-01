@@ -359,6 +359,15 @@ HELP: dict = {
         "icm_group": ("Model group the new network is created in (at the database root; created if missing). "
                       "Not used by the ODIC method."),
     },
+    "ImportICMValidation": {
+        "gpkg": _MODEL,
+        "csv_path": ("The <name>_ICM_validation.csv written by the ICM Exchange script into the ICM Exchange "
+                     "folder. Leave it in that folder: hw_conduit.tsv and hw_pump.tsv next to it map ICM link ids "
+                     "back to the model's sewers, rising mains and pumps."),
+        "preview": ("Read the file and report how many messages would be placed, and which ICM objects are not in "
+                    "the model, without writing to the model."),
+        "show_layer": "Add the Issues layer to the active map.",
+    },
     # ------------------------------------------------------------------ Analysis
     "CheckModel": {
         "gpkg": _MODEL,

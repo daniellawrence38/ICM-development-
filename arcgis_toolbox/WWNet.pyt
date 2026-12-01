@@ -1129,6 +1129,40 @@ class ExportToICM(_Tool):
         return path
 
 
+class ImportICMValidation(_Tool):
+    label = "Import ICM Validation"
+    description = ("Put the validation messages of an ICM Exchange import on the model's Issues layer. Run the "
+                   "launcher written by Export To ICM (method ICM Exchange script); ICM writes "
+                   "<name>_ICM_validation.csv into the same folder. Each message is placed at its node, sewer, "
+                   "rising main, pump or sub-catchment (source 'icm' in the Issues layer; importing again replaces "
+                   "the earlier messages, other issues are kept). Tick 'Preview only' to check without writing.")
+    category = CAT_EXPORT
+
+    def getParameterInfo(self):
+        return [_model_param(),
+                _p("csv_path", "ICM validation file (.csv)", "DEFile", filetype=["csv"]),
+                _p("preview", "Preview only (write nothing)", "GPBoolean", required=False, default=False),
+                _p("show_layer", "Show the Issues layer on the map", "GPBoolean", required=False, default=True),
+                _model_out()]
+
+    def check(self, p):
+        path = p.text("csv_path")
+        if not path:
+            return
+        if not path.lower().endswith("_icm_validation.csv"):
+            p["csv_path"].setWarningMessage("This is not an '<name>_ICM_validation.csv' file written by the ICM "
+                                            "Exchange script.")
+        elif not os.path.isfile(os.path.join(os.path.dirname(path), "hw_node.tsv")):
+            p["csv_path"].setWarningMessage("hw_node.tsv is not next to this file: ICM ids cannot be mapped to the "
+                                            "model. Keep the validation file in the ICM Exchange folder.")
+
+    def run(self, p, msgs):
+        path = p.text("gpkg")
+        impl.import_icm_validation(arcpy, msgs, path, p.text("csv_path"), p.flag("preview"),
+                                   p.flag("show_layer", True))
+        return path
+
+
 # ---------------------------------------------------------------------- Calculators
 
 class PipeCapacity(_Tool):
@@ -1230,6 +1264,6 @@ class Toolbox(object):
                       CalculateExistingDemand, ImportDiurnalProfile, AssignProfile, ModelSettings,  # 4 Loads
                       CheckModel, RunDesign, RunSimulation, Trace, CalibratePumpRunTimes,          # 5 Analysis
                       ShowSimulationRun, CompareSimulationRuns, PlotHydrograph,                    # 6 Results
-                      ExportToICM,                                                                 # 7 Export
+                      ExportToICM, ImportICMValidation,                                            # 7 Export
                       PipeCapacity,
                       VerifySetup, SelfTest, UpdateWWNet]
