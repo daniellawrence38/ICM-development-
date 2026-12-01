@@ -36,7 +36,7 @@ def _needs_help(p) -> bool:
 
 def test_every_parameter_has_help(pyt):
     tools = [cls() for cls in pyt.Toolbox().tools]
-    assert len(tools) == 24
+    assert len(tools) == 26
     for tool in tools:
         cls = type(tool).__name__
         params = tool.getParameterInfo()
@@ -86,7 +86,7 @@ def test_python_only_bundle_has_metadata():
 def test_tool_classes_match_loaded_module(pyt):
     found = {t["name"]: t for t in tool_help.tool_classes(PYT)}
     classes = list(pyt.Toolbox().tools)
-    assert len(found) == len(classes) == 24
+    assert len(found) == len(classes) == 26
     for cls in classes:
         assert found[cls.__name__]["label"] == cls.label
         assert found[cls.__name__]["description"] == cls.description

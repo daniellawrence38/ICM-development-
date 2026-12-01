@@ -111,6 +111,34 @@ def style_land_use(layer):
         pass
 
 
+def style_land_use_catchments(layer):
+    """Calculate Existing Demand sub-catchment polygons: hollow, thin dark outline (distinct from the fill)."""
+    sym = layer.symbology
+    sym.updateRenderer("SimpleRenderer")
+    symbol = sym.renderer.symbol
+    symbol.color = {"RGB": [0, 0, 0, 0]}
+    symbol.outlineColor = {"RGB": _style().rgb("#1b3a5c") + [100]}
+    symbol.outlineWidth = 0.75
+    layer.symbology = sym
+    try:
+        if layer.supports("SHOWLABELS"):
+            _label(layer, "$feature.label")      # the DS 50 R-code / planning zone the load came from
+    except Exception:  # noqa: BLE001
+        pass
+
+
+PS_CALIBRATION_COLOURS = {"below 0.9": "#2b6cb0", "0.9 to 1.1": "#2f855a", "above 1.1": "#c53030",
+                          "flagged": "#dd6b20", "no data": "#a0aec0", "not computed": "#718096"}
+PS_CALIBRATION_LABEL = '$feature.ps_id + IIf(IsEmpty($feature.factor), "", "  x" + Text($feature.factor, "0.00"))'
+
+
+def style_ps_calibration(layer):
+    """Pump run time calibration: unique colours by factor band (below 0.9 / 0.9 to 1.1 / above 1.1), orange when
+    flagged, grey without data; labelled with the station and its factor."""
+    _unique(layer, "band", lambda v: PS_CALIBRATION_COLOURS.get(str(v), _style().DEFAULT), size=12)
+    _label(layer, PS_CALIBRATION_LABEL)
+
+
 def style_pump_stations(layer):
     _simple(layer, _style().PUMP_STATION, size=10)
 
@@ -162,7 +190,8 @@ _STYLERS = {"wwn_nodes": style_nodes, "wwn_conduits": style_conduits, "wwn_subca
             "wwn_pump_stations": style_pump_stations, "wwn_rising_mains": style_rising_mains,
             "wwn_results_conduits": style_results, "wwn_sim_conduit_results": style_sim,
             "wwn_sim_node_results": style_sim_nodes, "wwn_sim_compare": style_compare,
-            "wwn_issues": style_issues, "sim_pumps": style_sim_pumps, "wwn_land_use": style_land_use}
+            "wwn_issues": style_issues, "sim_pumps": style_sim_pumps, "wwn_land_use": style_land_use,
+            "wwn_land_use_catchments": style_land_use_catchments, "wwn_ps_calibration": style_ps_calibration}
 
 
 def apply(table: str, layer, msgs):

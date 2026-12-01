@@ -13,12 +13,20 @@ from . import sewer_import, shared
 LAND_USE_TABLE = "wwn_land_use"
 LAND_USE_TITLE = "Land use loading"
 SRS = 7850
+CATCHMENT_TABLE = "wwn_land_use_catchments"
+CATCHMENT_TITLE = "Land use sub-catchments"
 MAX_LINES = 40
 
 LAND_USE_DDL = f"""CREATE TABLE IF NOT EXISTS {LAND_USE_TABLE} (
   fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON,
   polygon_id TEXT, zone TEXT, zone_class TEXT, rcode_source TEXT, ds50_rcode TEXT,
   area_ha REAL, loaded_ha REAL, adwf_lps REAL, nodes TEXT, flags TEXT, run_at TEXT)"""
+
+
+CATCHMENT_DDL = f"""CREATE TABLE IF NOT EXISTS {CATCHMENT_TABLE} (
+  fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON,
+  node_id TEXT NOT NULL UNIQUE, area_ha REAL, loaded_ha REAL, adwf_lps REAL, parts INTEGER,
+  label_x REAL, label_y REAL, run_at TEXT, label TEXT, rcode TEXT, zone TEXT)"""
 
 
 def core():
@@ -191,6 +199,46 @@ def _ensure_land_use_table(con):
                 "z, m) VALUES (?, 'geom', 'MULTIPOLYGON', ?, 0, 0)", (LAND_USE_TABLE, SRS))
 
 
+def _ensure_catchment_table(con):
+    con.execute(CATCHMENT_DDL)
+    have = {r[1] for r in con.execute(f"PRAGMA table_info({CATCHMENT_TABLE})")}
+    for col in ("label", "rcode", "zone"):          # a table made by the earlier build has no label columns
+        if col not in have:
+            con.execute(f"ALTER TABLE {CATCHMENT_TABLE} ADD COLUMN {col} TEXT")
+    con.execute("INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id) "
+                "VALUES (?, 'features', ?, 'Existing demand: one polygon per loaded node (visual; the future ICM "
+                "sub-catchment boundary). Calculate Existing Demand; rewritten each run', ?)",
+                (CATCHMENT_TABLE, CATCHMENT_TITLE, SRS))
+    con.execute("INSERT OR IGNORE INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, srs_id, "
+                "z, m) VALUES (?, 'geom', 'MULTIPOLYGON', ?, 0, 0)", (CATCHMENT_TABLE, SRS))
+
+
+def _write_catchments(con, catchments, run_at: str) -> int:
+    blob = core().multipolygon_blob
+    _ensure_catchment_table(con)
+    con.execute(f"DELETE FROM {CATCHMENT_TABLE}")
+    envs = []
+    n = 0
+    for c in catchments or ():
+        g = blob(c["polygons"], SRS)
+        if g is None:
+            continue
+        envs.append(_blob_env(g))
+        lx, ly = c["label_xy"]
+        con.execute(f"INSERT INTO {CATCHMENT_TABLE} (geom, node_id, area_ha, loaded_ha, adwf_lps, parts, label_x, "
+                    "label_y, run_at, label, rcode, zone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (g, str(c["node_id"]), round(c["area_ha"], 4), round(c["loaded_ha"], 4),
+                     round(c["adwf_lps"], 5), int(c["parts"]), lx, ly, run_at, c.get("label"), c.get("rcode"),
+                     c.get("zone")))
+        n += 1
+    envs = [e for e in envs if e]
+    box = ((min(e[0] for e in envs), min(e[1] for e in envs), max(e[2] for e in envs), max(e[3] for e in envs))
+           if envs else (None, None, None, None))
+    con.execute("UPDATE gpkg_contents SET min_x=?, min_y=?, max_x=?, max_y=?, "
+                "last_change=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE table_name=?", (*box, CATCHMENT_TABLE))
+    return n
+
+
 def _blob_env(g):
     if not g or len(g) < 40:
         return None
@@ -226,7 +274,7 @@ def write_result(path: str, res, replace_cp_loads: bool = True) -> dict:
     prefix = core().ID_PREFIX
     run_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     con = sqlite3.connect(path, timeout=15)
-    stats = {"replaced_subcatchments": 0, "deleted_cp_loads": 0, "issues": 0}
+    stats = {"replaced_subcatchments": 0, "deleted_cp_loads": 0, "issues": 0, "catchments": 0}
     try:
         con.execute("BEGIN IMMEDIATE")
         stats["replaced_subcatchments"] = con.execute(
@@ -264,6 +312,7 @@ def write_result(path: str, res, replace_cp_loads: bool = True) -> dict:
         con.execute("UPDATE gpkg_contents SET last_change=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
                     "WHERE table_name='wwn_subcatchments'")
         stats["issues"] = _store_issues(con, res.issues, run_at)
+        stats["catchments"] = _write_catchments(con, getattr(res, "catchments", None), run_at)
         con.commit()
     except Exception:
         con.rollback()

@@ -342,9 +342,9 @@ def test_pyt_tools_parameters_and_categories(fake_arcpy):
     tools = {t().label: t() for t in tb.tools}
     assert list(tools) == ["New Model", "Add Model To Map",
                            "Import Network Data", "Import Sewer Data", "Import Pressure Data", "Import Pump Station Data",
-                           "Join Dangling Sewer Ends", "Set Pump Station Data",
+                           "Join Dangling Sewer Ends", "Set Pump Station Data", "Set Pump Run Hours",
                            "Calculate Existing Demand", "Import Diurnal Profile", "Assign Profile", "Model Settings",
-                           "Check Model", "Run Design", "Run Simulation", "Trace",
+                           "Check Model", "Run Design", "Run Simulation", "Trace", "Calibrate Pump Run Times",
                            "Show Simulation Run", "Compare Simulation Runs", "Plot Hydrograph",
                            "Export To ICM",
                            "Pipe Capacity", "Verify Setup", "Self Test", "Update WWNet"]
@@ -353,6 +353,7 @@ def test_pyt_tools_parameters_and_categories(fake_arcpy):
                                           "5 Analysis", "6 Results", "7 Export", "Calculators", "Setup"]
     assert cats["Import Network Data"] == "2 Import" and cats["Import Sewer Data"] == "2 Import\\Single steps"
     assert cats["Model Settings"] == "4 Loads" and cats["Export To ICM"] == "7 Export"
+    assert cats["Set Pump Run Hours"] == "3 Edit" and cats["Calibrate Pump Run Times"] == "5 Analysis"
     # the tool list follows the toolsets (Pro sorts by name anyway; this keeps the code readable)
     order = [cats[label] for label in tools]
     assert order == sorted(order, key=lambda c: (not c[0].isdigit(), c[0] if c[0].isdigit() else 0))

@@ -236,9 +236,11 @@ def test_tool_parameters_update_and_execute(pyt, world):
     p = {x.name: x for x in ps}
     assert list(p) == ["gpkg", "zones_layer", "zone_field", "rcodes_layer", "rcode_field", "split_code",
                        "use_selected", "preview",
-                       "add_to_map", "max_distance", "ground", "region", "replace_cp", "config", "out_gpkg"]
+                       "add_to_map", "max_distance", "ground", "region", "replace_cp", "config", "polygon_cell",
+                       "polygon_gap", "out_gpkg"]
     assert p["zone_field"].parameterDependencies == ["zones_layer"]
     assert p["rcode_field"].parameterDependencies == ["rcodes_layer"]
+    assert p["polygon_cell"].value == 5.0 and p["polygon_gap"].value == 10.0
     assert p["max_distance"].value == 150.0 and p["replace_cp"].value is True and p["preview"].value is False
     assert p["ground"].filter.list == list(pyt.DEMAND_GROUND) and p["region"].filter.list == list(pyt.DEMAND_REGION)
     assert p["split_code"].filter.list == list(pyt.DEMAND_SPLIT) and p["split_code"].value.startswith("Lower")
@@ -249,6 +251,16 @@ def test_tool_parameters_update_and_execute(pyt, world):
     p["zones_layer"].value, p["rcodes_layer"].value = lyr["zones"], lyr["rcodes"]
     t.updateParameters(ps)
     assert p["zone_field"].value == "ZONE" and p["rcode_field"].value == "R_CODE_NO"
+    assert p["polygon_gap"].enabled and p["polygon_cell"].category == p["polygon_gap"].category == "Options"
+    p["polygon_cell"].value = 0.0                          # no polygons: the gap fill does not apply
+    t.updateParameters(ps)
+    assert not p["polygon_gap"].enabled
+    p["polygon_cell"].value = -1.0
+    t.updateMessages(ps)
+    assert p["polygon_cell"].message and "zero or more" in p["polygon_cell"].message
+    p["polygon_cell"].value, p["polygon_cell"].message = 5.0, None
+    t.updateParameters(ps)
+    assert p["polygon_gap"].enabled
     p["add_to_map"].value = False
     p["split_code"].value = list(pyt.DEMAND_SPLIT)[1]
     t.execute(ps, None)
@@ -258,3 +270,99 @@ def test_tool_parameters_update_and_execute(pyt, world):
     codes = {r[0] for r in q(gp, "SELECT rcode FROM wwn_subcatchments WHERE subcatchment_id LIKE 'LU-%' "
                                  "AND land_use='residential'")}
     assert "R40" in codes and "R20" not in codes
+
+
+# ------------------------------------------------------------------ sub-catchment polygons (wwn_land_use_catchments)
+
+CATCH_COLS = ["fid", "geom", "node_id", "area_ha", "loaded_ha", "adwf_lps", "parts", "label_x", "label_y", "run_at", "label",
+             "rcode", "zone"]
+
+
+def test_catchment_table_contract_and_rewrite(world):
+    a, lyr, gp, _layers = world
+    res = run(a, lyr, gp)
+    assert res.catchments
+    cols = [r[1] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")]
+    assert cols == CATCH_COLS
+    types = {r[1]: r[2] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")}
+    assert types["geom"] == "MULTIPOLYGON" and types["node_id"] == "TEXT" and types["parts"] == "INTEGER"
+    assert q(gp, "SELECT data_type, identifier, srs_id FROM gpkg_contents WHERE table_name="
+                 "'wwn_land_use_catchments'") == [("features", "Land use sub-catchments", 7850)]
+    assert q(gp, "SELECT column_name, geometry_type_name, srs_id FROM gpkg_geometry_columns WHERE table_name="
+                 "'wwn_land_use_catchments'") == [("geom", "MULTIPOLYGON", 7850)]
+    rows = q(gp, "SELECT node_id, area_ha, loaded_ha, adwf_lps, parts, label_x, label_y, run_at, geom "
+                 "FROM wwn_land_use_catchments")
+    assert {r[0] for r in rows} == {c["node_id"] for c in res.catchments} and len(rows) == len(res.catchments)
+    lu_nodes = {s["outlet_node_id"] for s in res.subcatchments}
+    assert {r[0] for r in rows} == lu_nodes
+    assert sum(r[3] for r in rows) == pytest.approx(res.totals["adwf_total_lps"], abs=1e-3)
+    env = {r[0]: di._blob_env(r[8]) for r in rows}
+    assert all(e is not None for e in env.values()) and all(r[8][:2] == b"GP" for r in rows)
+    for r in rows:
+        assert env[r[0]][0] <= r[5] <= env[r[0]][2] and env[r[0]][1] <= r[6] <= env[r[0]][3]
+        assert r[4] >= 1 and r[1] > 0 and r[7]
+    box = q(gp, "SELECT min_x, min_y, max_x, max_y FROM gpkg_contents WHERE table_name='wwn_land_use_catchments'")[0]
+    assert box[0] == pytest.approx(min(e[0] for e in env.values()))
+    # second run: rows replaced, not duplicated
+    assert run(a, lyr, gp) is not None
+    assert len(q(gp, "SELECT fid FROM wwn_land_use_catchments")) == len(rows)
+    # cell size 0: no polygons and the table is emptied, loads unchanged
+    res0 = run(a, lyr, gp, polygon_cell=0)
+    assert res0.catchments == []
+    assert q(gp, "SELECT count(*) FROM wwn_land_use_catchments")[0][0] == 0
+    assert res0.totals["adwf_total_lps"] == pytest.approx(res.totals["adwf_total_lps"])
+    assert any("Sub-catchment polygons" in t for _, t in a.log)
+
+
+def test_catchments_not_written_in_preview_and_layer_added(world):
+    a, lyr, gp, _layers = world
+    run(a, lyr, gp, preview=True)
+    assert not q(gp, "SELECT name FROM sqlite_master WHERE name='wwn_land_use_catchments'")
+    run(a, lyr, gp, add_to_map=True, polygon_cell=10, polygon_gap=0)
+    assert any(p.endswith("main.wwn_land_use_catchments") for _k, p in a.added)
+
+
+def test_catchment_style_registered():
+    from wwnet_arcgis import symbology
+    assert symbology._STYLERS["wwn_land_use_catchments"] is symbology.style_land_use_catchments
+
+
+def test_catchment_labels_in_the_table(world):
+    a, lyr, gp, _layers = world
+    res = run(a, lyr, gp)
+    rows = q(gp, "SELECT node_id, label, rcode, zone FROM wwn_land_use_catchments")
+    by = {c["node_id"]: c for c in res.catchments}
+    assert rows and all(r[1] for r in rows) and all(r[3] for r in rows)
+    assert all((r[1], r[2], r[3]) == (by[r[0]]["label"], by[r[0]]["rcode"], by[r[0]]["zone"]) for r in rows)
+    assert any(r[2] and r[1].startswith(r[2]) for r in rows)                     # residential: starts with its R-code
+    assert any(r[2] is None and r[1] == r[3] for r in rows)                      # non-residential: the zone name
+
+
+def test_catchment_table_from_the_earlier_build_is_upgraded(world):
+    a, lyr, gp, _layers = world
+    run(a, lyr, gp)
+    con = sqlite3.connect(gp)
+    con.execute("DROP TABLE wwn_land_use_catchments")
+    con.execute("CREATE TABLE wwn_land_use_catchments (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON, "
+                "node_id TEXT NOT NULL UNIQUE, area_ha REAL, loaded_ha REAL, adwf_lps REAL, parts INTEGER, "
+                "label_x REAL, label_y REAL, run_at TEXT)")
+    con.commit()
+    con.close()
+    assert run(a, lyr, gp) is not None
+    cols = [r[1] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")]
+    assert cols[-3:] == ["label", "rcode", "zone"]
+    assert all(r[0] for r in q(gp, "SELECT label FROM wwn_land_use_catchments"))
+
+
+def test_catchment_layer_labels_switched_on():
+    from wwnet_arcgis import symbology
+    lc = NS(expression=None, visible=False)
+    sym = NS(renderer=NS(symbol=NS()), updateRenderer=lambda name: None)
+    lyr = NS(symbology=sym, showLabels=False, supports=lambda k: k == "SHOWLABELS", listLabelClasses=lambda: [lc])
+    symbology.style_land_use_catchments(lyr)
+    assert lyr.showLabels is True and lc.expression == "$feature.label" and lc.visible
+    # a layer that cannot label, or labels that fail, never fail the styler
+    lyr2 = NS(symbology=sym, showLabels=False, supports=lambda k: False, listLabelClasses=lambda: [lc])
+    symbology.style_land_use_catchments(lyr2)
+    assert lyr2.showLabels is False
+    symbology.style_land_use_catchments(NS(symbology=sym, supports=lambda k: 1 / 0))

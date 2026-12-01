@@ -291,3 +291,166 @@ def test_zone_default_rcode_only_where_the_layer_has_none(rules):
     assert res.totals["no_rcode_ha"] < 0.1                   # only polygon 3's uncoded part
     assert "the zone's default code where the R-Codes layer has none: 'Residential development' R30" \
         in "\n".join(res.lines)
+
+
+# ------------------------------------------------------------------ sub-catchment polygons (visual only)
+
+def _ring_area(r):
+    return abs(dm._signed_area(r[:-1]))
+
+
+def _poly_area(p):
+    return _ring_area(p[0]) - sum(_ring_area(h) for h in p[1:])
+
+
+def _segments_cross(a, b, c, d):
+    def o(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return o(a, b, c) * o(a, b, d) < 0 and o(c, d, a) * o(c, d, b) < 0
+
+
+def _no_self_crossing(ring):
+    segs = list(zip(ring, ring[1:]))
+    return not any(_segments_cross(*segs[i], *segs[j]) for i in range(len(segs)) for j in range(i + 2, len(segs)))
+
+
+def _by_node(res):
+    return {c["node_id"]: c for c in res.catchments}
+
+
+def test_catchments_two_adjacent_zones_tile(rules):
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 100, 100)]},
+             {"id": 2, "zone": "Residential", "rings": [cw(100, 0, 200, 100)]}]
+    sw = [{"conduit_id": "S1", "us_node_id": "A", "coords": [(50, -5), (50, 105)]},
+          {"conduit_id": "S2", "us_node_id": "B", "coords": [(150, -5), (150, 105)]}]
+    res = dm.calculate(zones, [], sw, rules, dm.Options(polygon_gap_m=0))
+    cs = _by_node(res)
+    assert set(cs) == {"A", "B"}
+    for c in cs.values():
+        assert c["parts"] == 1 and len(c["polygons"]) == 1
+        assert c["area_ha"] == pytest.approx(1.0)
+        assert _poly_area(c["polygons"][0]) == pytest.approx(c["area_ha"] * 1e4)
+        assert c["loaded_ha"] == pytest.approx(1.0, abs=1e-6) and c["adwf_lps"] > 0
+        assert dm.Rings(c["polygons"][0]).contains(*c["label_xy"])
+    assert cs["A"]["polygons"][0][0][0] == cs["A"]["polygons"][0][0][-1]
+    assert max(x for x, _ in cs["A"]["polygons"][0][0]) == pytest.approx(100)    # tile, no overlap
+    assert min(x for x, _ in cs["B"]["polygons"][0][0]) == pytest.approx(100)
+    assert any("Sub-catchment polygons: 2 nodes" in ln for ln in res.lines)
+    assert sum(c["adwf_lps"] for c in cs.values()) == pytest.approx(res.totals["adwf_total_lps"])
+
+
+def _road_zones():
+    # two blocks separated by a 15 m road reserve (zero flow)
+    return [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 40, 40)]},
+            {"id": 2, "zone": "Residential", "rings": [cw(55, 0, 95, 40)]},
+            {"id": 3, "zone": "Local Road", "rings": [cw(40, 0, 55, 40)]}]
+
+
+def test_catchments_gap_fill_closes_a_road(rules):
+    sw = [{"conduit_id": "S", "us_node_id": "A", "coords": [(0, 20), (95, 20)]}]
+    closed = dm.calculate(_road_zones(), [], sw, rules, dm.Options(polygon_gap_m=10))
+    c = _by_node(closed)["A"]
+    assert c["parts"] == 1
+    assert c["area_ha"] == pytest.approx(0.36)                 # road filled but its open mouths stay trimmed (closing)
+    assert c["loaded_ha"] == pytest.approx(0.32, abs=1e-6)     # the load is unchanged by the fill
+    opened = dm.calculate(_road_zones(), [], sw, rules, dm.Options(polygon_gap_m=0))
+    assert _by_node(opened)["A"]["parts"] == 2
+    assert _by_node(opened)["A"]["area_ha"] == pytest.approx(0.32)
+    assert closed.totals["adwf_total_lps"] == pytest.approx(opened.totals["adwf_total_lps"])
+
+
+def test_catchments_gap_split_between_nodes(rules):
+    sw = [{"conduit_id": "S1", "us_node_id": "A", "coords": [(0, 20), (40, 20)]},
+          {"conduit_id": "S2", "us_node_id": "B", "coords": [(55, 20), (95, 20)]}]
+    cs = _by_node(dm.calculate(_road_zones(), [], sw, rules))
+    assert cs["A"]["parts"] == cs["B"]["parts"] == 1
+    assert cs["A"]["area_ha"] + cs["B"]["area_ha"] == pytest.approx(0.36)
+    assert cs["A"]["area_ha"] == pytest.approx(cs["B"]["area_ha"], abs=0.02)
+
+
+def test_catchments_hole_ring(rules):
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 60, 60), ccw(20, 20, 40, 40)]}]
+    sw = [{"conduit_id": "S", "us_node_id": "A", "coords": [(-5, 30), (65, 30)]}]
+    c = _by_node(dm.calculate(zones, [], sw, rules, dm.Options(polygon_gap_m=0)))["A"]
+    assert c["parts"] == 1 and len(c["polygons"][0]) == 2
+    assert _ring_area(c["polygons"][0][1]) == pytest.approx(400)
+    assert _poly_area(c["polygons"][0]) == pytest.approx(3200)
+    assert c["area_ha"] == pytest.approx(0.32)
+    assert dm.Rings(c["polygons"][0]).contains(*c["label_xy"])
+
+
+def test_trace_cells_diagonal_touch_and_holes():
+    ps = dm.trace_cells({(0, 0), (1, 1)}, 1.0)
+    assert len(ps) == 2
+    assert sum(_poly_area(p) for p in ps) == pytest.approx(2.0)
+    assert all(_no_self_crossing(p[0]) and dm._signed_area(p[0][:-1]) > 0 for p in ps)
+    ring8 = {(i, j) for i in range(3) for j in range(3)} - {(1, 1)}
+    ps = dm.trace_cells(ring8, 2.0)
+    assert len(ps) == 1 and len(ps[0]) == 2 and _poly_area(ps[0]) == pytest.approx(32.0)
+    # a hole touching the outside at a corner, plus a loose diagonal cell
+    cells = {(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (1, 2), (2, 2), (3, 1), (3, 3)}
+    ps = dm.trace_cells(cells, 1.0)
+    assert sum(_poly_area(p) for p in ps) == pytest.approx(len(cells))
+    for p in ps:
+        assert all(_no_self_crossing(r) for r in p)
+
+
+def test_catchments_off_and_loads_identical(rules):
+    sw = [{"conduit_id": "S1", "us_node_id": "A", "coords": [(0, 20), (40, 20)]},
+          {"conduit_id": "S2", "us_node_id": "B", "coords": [(55, 20), (95, 20)]}]
+    on = dm.calculate(_road_zones(), [], sw, rules)
+    off = dm.calculate(_road_zones(), [], sw, rules, dm.Options(polygon_cell_m=0))
+    assert off.catchments == [] and on.catchments
+    assert on.subcatchments == off.subcatchments
+    assert on.totals["adwf_total_lps"] == off.totals["adwf_total_lps"]
+    assert on.totals["loaded_ha"] == off.totals["loaded_ha"]
+    assert not any("Sub-catchment polygons" in ln for ln in off.lines)
+
+
+def test_catchments_cells_beyond_the_sewer_range_stay_unowned(rules):
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 100, 400)]}]
+    sw = [{"conduit_id": "S", "us_node_id": "A", "coords": [(0, 0), (100, 0)]}]
+    c = _by_node(dm.calculate(zones, [], sw, rules, dm.Options(polygon_gap_m=0)))["A"]
+    assert max(y for r in c["polygons"][0] for _x, y in r) <= 150 + 1e-9
+
+
+def test_catchments_coarsen_over_the_cell_limit(rules, monkeypatch):
+    monkeypatch.setattr(dm, "MAX_POLYGON_CELLS", 100)
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 100, 100)]}]
+    sw = [{"conduit_id": "S", "us_node_id": "A", "coords": [(0, 50), (100, 50)]}]
+    res = dm.calculate(zones, [], sw, rules)
+    assert res.totals["catchment_cell_m"] == 10.0
+    assert any("coarsened" in ln for ln in res.lines)
+
+
+# ------------------------------------------------------------------ labels (what each load was calculated from)
+
+def test_load_label_formats():
+    assert dm.load_label([(5.0, "R20")]) == "R20"
+    assert dm.load_label([(78.0, "R20"), (22.0, "R40")]) == "R20 78% / R40 22%"
+    assert dm.load_label([(22.0, "R40"), (78.0, "R20")]) == "R20 78% / R40 22%"      # largest first
+    assert dm.load_label([(1.0, "R20"), (1.0, "R20"), (2.0, "R40")]) == "R20 50% / R40 50%"   # equal texts merge
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C"), (1, "D"), (1, "E")]) == "A 36% / B 27% / C 18% / +2 more"
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C")]) == "A 44% / B 33% / C 22%"
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C")], max_parts=2) == "A 44% / B 33% / +1 more"
+    assert dm.load_label([]) is None and dm.load_label([(1.0, None)]) is None
+
+
+def test_catchment_labels_rcode_and_zone(rules):
+    import re
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 100, 100)]},
+             {"id": 2, "zone": "General commercial", "rings": [cw(200, 0, 300, 100)]}]
+    rc = [{"id": 1, "rcode": "R20", "rings": [cw(-10, -10, 70, 110)]},
+          {"id": 2, "rcode": "R40", "rings": [cw(70, -10, 110, 110)]}]
+    sw = [{"conduit_id": "S1", "us_node_id": "A", "coords": [(50, -5), (50, 105)]},
+          {"conduit_id": "S2", "us_node_id": "B", "coords": [(250, -5), (250, 105)]}]
+    res = dm.calculate(zones, rc, sw, rules)
+    cs = _by_node(res)
+    a = cs["A"]
+    assert a["rcode"] == "R20" and a["zone"] == "Residential"
+    m = re.fullmatch(r"R20 (\d+)% / R40 (\d+)%", a["label"])
+    assert m and 60 <= int(m.group(1)) <= 80 and int(m.group(1)) > int(m.group(2))
+    b = cs["B"]
+    assert b["label"] == "General commercial" and b["zone"] == "General commercial" and b["rcode"] is None
+    off = dm.calculate(zones, rc, sw, rules, dm.Options(polygon_cell_m=0))     # loads unchanged by labelling
+    assert off.subcatchments == res.subcatchments and off.totals["adwf_total_lps"] == res.totals["adwf_total_lps"]

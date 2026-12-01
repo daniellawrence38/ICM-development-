@@ -271,6 +271,19 @@ HELP: dict = {
                           "and the curve or rate given. Off: only the wet well data is changed and a curve is "
                           "ignored."),
     },
+    "SetPumpRunHours": {
+        "gpkg": _MODEL_EXISTING,
+        "station": ("The pump station, by its model ID (the SAP ID, or WW_<id> for a station without one). If it "
+                    "already has an entry, its hours, rate and notes are filled in below."),
+        "hours": ("Measured pump run hours per day on a typical dry day (above 0, at most 24), e.g. the median of "
+                  "SCADA daily run hours over a dry summer period, all pumps of the station added together. The "
+                  "diurnal pattern does not matter: over a day, hours x pump rate = the inflow volume."),
+        "rate": ("Measured duty pump rate (L/s), e.g. from a rising main flow meter or a drawdown test. Blank = "
+                 "the model's duty rate (the register's design flow). The flow factor is only as good as this "
+                 "rate: a pump delivering below its design flow makes the factor read low."),
+        "notes": "Free text kept with the entry, e.g. the period and source of the hours.",
+        "remove": "Delete this station's entry (hours, rate and notes) instead of saving it.",
+    },
     "ImportPumpStationData": {
         "gpkg": _MODEL_EXISTING,
         "register": _REGISTER,
@@ -291,7 +304,7 @@ HELP: dict = {
         "use_selected": ("On (default): selected zone polygons only; with nothing selected, the polygons within "
                          "the model area. Off: selections are ignored."),
         "preview": "Report the loading without writing it to the model.",
-        "add_to_map": "Add or refresh the Land use loading and Issues layers in the active map.",
+        "add_to_map": "Add or refresh the Land use loading, Land use sub-catchments and Issues layers in the active map.",
         "max_distance": ("Largest distance (m) from a zone to a model sewer. Area further away is not loaded. "
                          "Default 150 m."),
         "ground": "DS 50 ground condition for the flow rates: dry ground (default) or wet ground (high groundwater).",
@@ -301,6 +314,12 @@ HELP: dict = {
                        "loading, so flow is not counted twice. On by default; re-run Import Network Data to get "
                        "them back."),
         "config": "TOML with the zone classification rules. Blank = the bundled dplh_land_use.toml.",
+        "polygon_cell": ("Grid cell (m) used to draw one polygon per loaded node: the land loaded onto it, for the "
+                         "Land use sub-catchments layer and the ICM sub-catchment boundaries. Display only: loads "
+                         "and areas do not change. Default 5 m; 0 = no polygons."),
+        "polygon_gap": ("Gaps up to twice this width (m) between a node's loaded land, such as road reserves, are "
+                        "split between the polygons either side so they join up. Default 10 m (roads up to 20 m); "
+                        "0 = no gap fill."),
     },
     "ImportDiurnalProfile": {
         "gpkg": _MODEL,
@@ -361,6 +380,14 @@ HELP: dict = {
         "start": ("Node or conduit id to trace from. Blank = the conduit or node selected in the map."),
         "direction": "Trace upstream (default), downstream, or both.",
         "select": "Select the traced nodes and conduits on the map.",
+    },
+    "CalibratePumpRunTimes": {
+        "gpkg": _MODEL,
+        "preview": "Report every station without writing the Pump station calibration table.",
+        "show_layer": "Show the Pump station calibration layer (stations coloured by flow factor) in the active map.",
+        "factor_min": ("Flow factors below this are flagged (default 0.6): usually a data problem (pump rate, wet "
+                       "well match, overflow or bypass) rather than a per capita flow."),
+        "factor_max": "Flow factors above this are flagged (default 1.5).",
     },
     # ------------------------------------------------------------------ Results
     "ShowSimulationRun": {

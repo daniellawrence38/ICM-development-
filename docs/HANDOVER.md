@@ -1,12 +1,14 @@
-Branch: **`main`** (default; the 2026-12-01 UI session's `ccr-a97eeae9-zf207v` is merged into it by PR, section 17; the
+Branch: **`main`** (default; the 2026-12-01 session's `ccr-ab35c1de-f7ofm2` is merged into it by PR, section 18; the
+2026-12-01 UI session's `ccr-a97eeae9-zf207v` before it, section 17; the
 2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 17 (toolbox UI: toolsets, selection default, hover help; 2026-12-01, branch
-`ccr-a97eeae9-zf207v`), then 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing demand
-from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and
-11.** Section 5's Category column predates the toolsets of section 17.
+**Start here: section 18 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
+UI review; 2026-12-01, branch `ccr-ab35c1de-f7ofm2`), then 17 (toolbox UI: toolsets, selection default, hover help;
+branch `ccr-a97eeae9-zf207v`), 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing
+demand from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge
+changed) and 11.** Section 5's Category column predates the toolsets of section 17.
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
 personal cloud environment `ICM-development-`, whose setup script builds `.venv` (pytest, pyflakes, maturin,
@@ -767,3 +769,128 @@ User installed the update in Pro and checked the toolsets, layout, hover help an
 `.pyt.xml` hover help work in Pro. No Self Test report was pasted for this build.
 
 Next: continue with section 16's list (16 ICM errors, E346 / E656 / E1432 joins, 3051 overflow-only route).
+
+## 18. 2026-12-01 (session `ccr-ab35c1de-f7ofm2`): sub-catchment polygons for ICM; pump run time calibration (design)
+
+User: "I need to be able to calibrate the run time of the pump stations and therefore the upstream flows based on
+actual run time data. Any ideas how to do this best? Also it would be good if the land use subcatchments had a
+visual polygon when importing to icm". Opus orchestrated, two Sonnet agents in worktrees (disjoint files, one table
+contract), Opus reviewed and cherry-picked. Python only (no Rust): install = `wwnet-arcgis-update` + Update WWNet +
+right-click toolbox > Refresh (new parameters).
+
+### Sub-catchment polygons (built, NOT yet run in Pro / ICM)
+- `demand.build_catchments()` (core, stdlib): 5 m grid aligned to multiples of the cell in EPSG:7850; cells whose
+  centre is in a LOADED zone (not class zero; unmatched included; first zone wins) go to the nearest sewer's US node
+  within the max distance (same rule as the loading, existing `SewerIndex`); morphological closing (4-neighbour,
+  k = gap / cell; dilate with first-source labels, keep a new cell only if its inward distance > k) splits road gaps
+  up to 2 x gap between neighbours without inflating the outer edge; `trace_cells` outlines each node's cells
+  (CCW exteriors, CW holes, corner touch = turn most left, collinear vertices dropped, no smoothing). Cell doubles when
+  the estimate exceeds 3,000,000 cells. Benchmark 1,521 ha / 3,042 sewers: 7.9 s here. VISUAL ONLY: no load, area or
+  flow changes (`area_ha` = cells incl. gap fill; `loaded_ha` = the LU rows' net area; they differ by a few %).
+- Calculate Existing Demand: parameters *Sub-catchment polygon cell (m)* (5; 0 = no polygons) and *Sub-catchment
+  polygon gap fill (m)* (10), category Options (gap greyed out when the cell is 0); table **`wwn_land_use_catchments`** (Python-created, not in `templates/schema.sql`):
+  `geom MULTIPOLYGON, node_id UNIQUE, area_ha, loaded_ha, adwf_lps, parts, label_x, label_y, run_at`, rewritten
+  every run (emptied with cell 0), layer "Land use sub-catchments" (hollow dark-blue outline).
+- Export To ICM: `ICM_Subcatchments` is now a **POLYGON** feature class: the node's polygon (read through arcpy with
+  the output SR, so GDA94 projects), else a 36-vertex circle of `total_area` on the node (what ICM draws itself);
+  x / y = the polygon's `labelPoint`, circles keep the node. `total_area` unchanged (load area), contributing_area 0.
+  Message "Sub-catchment boundaries: N land-use polygons, M circles of total_area (no polygon), K multi-part";
+  warnings for stale polygons (node not exported -> re-run demand) and multi-part polygons. Notes updated.
+- Tests: shared core 232 + 1 skipped, toolbox 354, pyflakes clean.
+- **Labels** (user: "Labelling of the polygons is also important, ideally based on the r code or zone that it has
+  used to calculate population"): `demand.load_label` -> "R20" or "R20 78% / R40 22%" (by area, max 3 parts,
+  "/ +N more"); residential = the DS 50 R-code row used for population, non-residential = the dominant planning zone
+  name (`ld["zone_area"]`). Table columns `label`, `rcode` (largest residential code), `zone` (largest zone)
+  (older tables upgraded with ALTER TABLE); Pro layer labels on `$feature.label`; ICM field `wwn_label` (after
+  `wwn_rcodes`): the table label, else a fallback from the node's loads weighted by ADWF ("Commercial" /
+  "Industrial" / "manual ADWF" / "node load"). ICM labels by its own fields: notes tell the user to map wwn_label to
+  a user text field and label by it (menu name unverified). Offered (no answer): one ICM sub-catchment per node AND
+  code (~8,260 instead of 7,710) for exact per-code shapes. Tests: shared core 234 + 1 skipped, toolbox 359.
+- Unknown: whether ODIC accepts **multi-part** polygon boundaries (web search inconclusive) and whether the saved
+  ODIC sub-catchment config takes the polygon class unchanged; `labelPoint` of a cursor-projected polygon in real Pro.
+
+### Pump run time calibration (recommended to the user; NOT built, waiting for their data format)
+Dry day: inflow volume = pumped volume = sum(run hours x pump rate). The pump rate is the weak point: register design
+flow (column AF) reproduces run hours exactly but biases flows by the pump's drift (often -10 to -30 %). Rate
+sources in order: rising main flow meter; drawdown test; SCADA cycles (volumetric: Q_in = A dh / t_fill, Q_pump =
+A dh (1/t_fill + 1/t_pump), A and start / stop levels from the register, median of night cycles). Then: dry days
+(Dec-Mar, no rain on the day or 2 days before at BoM 009021, exclude Christmas-mid January; weekday / weekend
+separately), median daily run hours; local inflow = measured - upstream stations' measured (cascade from the model:
+rising main discharge -> next wet well); factor = measured local / modelled local (flag outside ~0.6-1.5); night
+minimum -> ICM base flow (infiltration) where hourly data exists, the rest via per capita flow; ICM: one wastewater
+(and trade) profile per pump station catchment, per capita = 180 x factor; validate with simulated vs SCADA run
+hours / day and starts / h per pump (Run Simulation already reports run % and starts / h).
+Proposed tool: Calibrate From Pump Run Times (column map TOML like the register import; dry-day filter; cascade;
+calibration table + pump station catchment layer coloured by factor; Export To ICM writes wastewater_profile per
+station + a profile -> per capita flow table for the Waste Water event).
+**Asked the user (no answer yet):** what the run time data looks like (daily run hours per pump / hourly / start-stop
+events / wet well levels; xlsx or csv; headers + ~5 rows pasted in chat, not uploaded: public repo); any flow meters
+or recent drawdown tests.
+
+### Pump run time calibration, phase 1 (built, NOT yet run in Pro)
+User decisions: "Combined labels are fine, keep one per node"; "Pump data is in hours per day"; "I would just like to
+be able to select a pump station from a drop down and type in a number for hours per day. Maybe that can be a
+separate tool". Told the user: daily hours fix the daily VOLUME (hours = daily inflow / pump rate, independent of the
+diurnal pattern, which only decides when the pumps run); daily data cannot calibrate the diurnal shape.
+- `calibration.py` (no arcpy): `catchments(gpkg)` — local catchment = reverse gravity BFS from each wet well
+  (overflow pipes and abandoned excluded; a split node stays with the first ps_id, warned), downstream station =
+  first other wet well reached from the discharge node (station's, else its rising main's), topological order
+  (cycles flagged CYCLE), L = node ADWF from `icm_export.build()` sub-catchments (same numbers as the export),
+  T = L + upstream T, modelled hours = 24 T / Q (Q = pump_rate_lps; NO_PUMP_RATE / RATE_FROM_CURVE_UNKNOWN;
+  OVER_CAPACITY). `calibrate()` — M = hours x Q / 24 (measured rate overrides Q), local measured = M - upstream M
+  (upstream without data -> modelled T, UPSTREAM_MODELLED), factor = local measured / L; flags NO_DATA,
+  NEGATIVE_LOCAL, NO_LOCAL_LOAD, FACTOR_OUT_OF_RANGE (0.6-1.5), HIGH_RUN_HOURS (>= 20 h). `node_factors()` for the
+  coming export step (leaves out FACTOR_OUT_OF_RANGE / HIGH_RUN_HOURS stations unless asked). Measured entries in
+  the attributes table `wwn_ps_run_hours` (ps_id PK, run_hours_per_day, pump_rate_lps, notes, entered_at); results
+  in the point table `wwn_ps_calibration` (layer "Pump station calibration", bands below 0.9 / 0.9-1.1 / above 1.1 /
+  flagged / no data). CSV / XLSX reader + template kept in the module, not used by any tool.
+- Tools (26): **Set Pump Run Hours** (3 Edit): station dropdown (as Set Pump Station Data; pre-fills an existing
+  entry), run hours per day, optional measured pump rate / notes / remove; prints that station's line and refreshes
+  the layer. **Calibrate Pump Run Times** (5 Analysis): every station (entered or not), table + layer.
+- Tests: toolbox 391 (32 new, `tests/test_calibration.py`), shared core 234 + 1 skipped.
+- Next (phase 2, not built): apply the factors in Export To ICM — default offered to the user: scale population and
+  trade flow per station catchment (one Waste Water profile; uncalibrated values kept in wwn_ fields); alternative
+  one wastewater profile per station (per capita 180 x factor). No answer yet. Also open: measured pump rates
+  (flow meters / drawdown tests) — not answered; factors use the register design flow until entered.
+
+### Aligned with the UI review (section 17, merged from `main` into this branch)
+User: "The layout seems to conflict with improvements made as part of the UX/ui update ... ensure these align with the
+new menu system and input". Merged `origin/main` (671d6a4) and adapted: Set Pump Run Hours in toolset **3 Edit**
+(next to Set Pump Station Data; same station dropdown), Calibrate Pump Run Times in **5 Analysis**; standard labels
+("WWNet model", "Preview only (write nothing)", "Show the Pump station calibration layer on the map" = `show_layer`,
+was `add_to_map`); short labels with the detail in hover help (`tool_help.HELP` entries for both tools and the two
+polygon parameters; `.pyt.xml` generated for 26 tools); dialog validation through `check()` (base class) instead of
+overriding updateMessages; greyed out when not applicable: hours / rate / notes when *Remove this station's entry* is
+ticked, polygon gap fill when the cell is 0; factor min >= max is a dialog error; README tool table updated.
+Tests: toolbox 405, shared core 234 + 1 skipped, pyflakes clean.
+
+### Where we stopped (next session starts here) — end of the 2026-12-01 (ccr-ab35c1de) session
+
+State: everything from `ccr-ab35c1de-f7ofm2` (incl. the merge of `main` with the UI review) is merged into `main` by PR
+at the user's request ("finalise this session, write handover notes and merge with main"). Python only (no Rust
+change since 38f46e2): install = `wwnet-arcgis-update` of the `main` tip + Update WWNet + right-click the toolbox >
+**Refresh** (2 new tools, new parameters, new `.pyt.xml` help). **Nothing from this session has been installed or run
+in Pro / ICM yet**; the user's PC runs the UI review build (section 17). Tools: 26. Tests: toolbox 405, shared core
+234 + 1 skipped, pyflakes clean. User decisions this session: one ICM sub-catchment per node with combined labels
+("R20 71% / R40 29%"); run hours entered per station in a separate dropdown tool (no file import).
+Environment note: this session's container had no `.venv` / `target/debug/wwnet` at start (the environment's setup
+script did not build them); built by hand (`python3 -m venv .venv`, pip pytest pyflakes maturin openpyxl, `cargo build
+-p wwnet-cli`, maturin wheel into the scratchpad, pip install). Agent worktrees: `.claude/` excluded in
+`.git/info/exclude` (local only).
+
+Next (one step at a time):
+1. User installs the update, Refresh; checks the toolsets / hover help of Set Pump Run Hours (3 Edit) and Calibrate
+   Pump Run Times (5 Analysis); asks for a Self Test report.
+2. **Calibrate Pump Run Times** on EdenHillv12 (preview is enough): paste the station lines -> check the station
+   cascade (downstream / upstream stations, D_RM_* hanging discharges give no downstream station), modelled h/day
+   against what the user knows; then **Set Pump Run Hours** for one station.
+3. **Calculate Existing Demand** re-run on EdenHillv12 (polygons on by default): "Sub-catchment polygons" line and the
+   Land use sub-catchments layer with labels; then **Export To ICM** + ODIC sub-catchment import from the POLYGON
+   `ICM_Subcatchments` (map `wwn_label` to a user text field): does ICM take the boundaries, multi-part ones
+   included? Paste the "Sub-catchment boundaries" line and any ICM errors.
+4. Calibration phase 2 (not built): apply `calibration.node_factors` in Export To ICM — the user to choose: scale
+   population / trade flow per station catchment (offered default; one Waste Water profile; uncalibrated values in
+   wwn_ fields) or one wastewater profile per station (per capita 180 x factor). Measured pump rates (flow meters /
+   drawdown tests) not answered: factors use the register design flow until entered in Set Pump Run Hours.
+5. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace,
+   ICM Waste Water / Trade Waste events).

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from dataclasses import dataclass, field
 
 from . import paths, tomlmini
@@ -421,6 +422,8 @@ class Options:
     max_spacing_m: float = 20.0
     target_samples: int = 50             # per polygon: 200 gave the same totals at 4x the run time
     split_code: str = "lower"            # split-coded R-codes (R20/40): "lower" (as built) or "higher" (permitted)
+    polygon_cell_m: float = 5.0          # sub-catchment polygon grid cell (visual only); 0 = no polygons
+    polygon_gap_m: float = 10.0          # gaps (roads) up to twice this between a node's loaded land are closed
 
 
 @dataclass
@@ -432,6 +435,7 @@ class Result:
     totals: dict
     region: str
     ground: str
+    catchments: list = field(default_factory=list)   # per loaded node polygon (visual only, see build_catchments)
 
 
 def _issue(sev, code, oid, msg, xy=None):
@@ -466,7 +470,7 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
     near_m = 2.0 * opts.max_distance_m
 
     loads: dict = {}          # (node, suffix) -> {'area': m2, 'land_use', 'rcode', 'zones': set, 'codes': set}
-    review, issues = [], []
+    review, issues, loaded_polys = [], [], []
     t = {"zone_polygons": len(zones), "area_ha": {}, "loaded_ha": 0.0, "not_loaded_ha": 0.0, "adwf_lps": {},
          "unmatched": {}, "blank": 0, "rcode_ha": {}, "no_rcode_ha": 0.0, "below_min_ha": 0.0,
          "next_higher_ha": 0.0, "above_table_ha": 0.0, "unknown_codes": {}, "dual_ha": 0.0, "overlap_ha": 0.0,
@@ -505,6 +509,7 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
         if klass == "zero":
             row["flags"] = "; ".join(flags) or None
             continue
+        loaded_polys.append(poly)
         pts, _s = sample_points(poly, opts.min_spacing_m, opts.max_spacing_m, opts.target_samples)
         share = area / len(pts)
         per_node: dict = {}
@@ -568,8 +573,10 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
             per_node[node] = per_node.get(node, 0.0) + share
             rows_used.add(rcode or suffix)
             ld = loads.setdefault((node, suffix), {"area": 0.0, "land_use": land_use, "rcode": rcode,
-                                                   "zones": set(), "codes": set(), "lps": 0.0})
+                                                   "zones": set(), "codes": set(), "lps": 0.0,
+                                                   "zone_area": {}})
             ld["area"] += share
+            ld["zone_area"][zname] = ld["zone_area"].get(zname, 0.0) + share
             ld["lps"] += sha * lps_ha
             ld["zones"].add(str(ztext).strip() if ztext is not None else "(blank)")
             if rcode and raw is not None and str(raw).strip():
@@ -633,7 +640,33 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
     t["subcatchments"] = len(subs)
     t["nodes"] = len({s["outlet_node_id"] for s in subs})
     t["adwf_total_lps"] = sum(t["adwf_lps"].values())
-    return Result(subs, review, issues, summary_lines(t, rates, opts), t, rates.region, rates.ground)
+    lines = summary_lines(t, rates, opts)
+    catchments = []
+    if opts.polygon_cell_m and opts.polygon_cell_m > 0 and subs:
+        t0 = time.perf_counter()
+        catchments, info = build_catchments(loaded_polys, sindex, us_node, opts)
+        per = {}
+        for sc in subs:
+            a = per.setdefault(sc["outlet_node_id"], [0.0, 0.0])
+            a[0] += sc["net_area_ha"]
+            a[1] += sc["adwf_lps"]
+        by_node: dict = {}
+        for (node, _sfx), ld in loads.items():
+            by_node.setdefault(node, []).append(ld)
+        for c in catchments:
+            c["loaded_ha"], c["adwf_lps"] = per.get(c["node_id"], (0.0, 0.0))
+            c["label"], c["rcode"], c["zone"] = _catchment_labels(by_node.get(c["node_id"], ()))
+        secs = time.perf_counter() - t0
+        multi = sum(1 for c in catchments if c["parts"] > 1)
+        t.update({"catchment_nodes": len(catchments), "catchment_cell_m": info["cell"], "catchment_multi": multi,
+                  "catchment_seconds": secs})
+        line = (f"Sub-catchment polygons: {len(catchments):,} nodes (cell {info['cell']:g} m, gap fill "
+                f"{opts.polygon_gap_m:g} m; {multi:,} in more than one part), {secs:.1f} s")
+        if info["coarsened"]:
+            line += (f". Cell coarsened from {opts.polygon_cell_m:g} m to {info['cell']:g} m to keep under "
+                     f"{MAX_POLYGON_CELLS:,} cells")
+        lines.append(line + ".")
+    return Result(subs, review, issues, lines, t, rates.region, rates.ground, catchments)
 
 
 def summary_lines(t: dict, rates: Rates, opts: Options) -> list:
@@ -715,6 +748,202 @@ def summary_lines(t: dict, rates: Rates, opts: Options) -> list:
     lines.append(f"Existing ADWF (DS 50 daily flow / 86400, {rates.ground} ground, {rates.region} of 26 deg S): "
                  f"{t['adwf_total_lps']:.2f} L/s" + (f" ({by})" if by else "") + ".")
     return lines
+
+
+# ------------------------------------------------------------------ sub-catchment polygons (visual only)
+
+MAX_POLYGON_CELLS = 3_000_000
+_NB4 = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+
+def _grid_owners(polys, sindex, us_node, c: float, max_d: float) -> dict:
+    """{(i, j): node}: cells whose centre is inside a loaded zone (first zone wins) and within max_d of a sewer."""
+    claimed: set = set()
+    owner: dict = {}
+    for poly in polys:
+        x0, y0, x1, y1 = poly.bbox
+        for j in range(math.floor(y0 / c), math.ceil(y1 / c)):
+            y = (j + 0.5) * c
+            if y < y0 or y > y1:
+                continue
+            for a, b in poly.intervals(y):
+                for i in range(math.ceil(a / c - 0.5), math.ceil(b / c - 0.5)):
+                    cell = (i, j)
+                    if cell in claimed:
+                        continue
+                    claimed.add(cell)
+                    ref, _d = sindex.nearest(((i + 0.5) * c, y), max_d)
+                    if ref is not None:
+                        owner[cell] = us_node[ref]
+    return owner
+
+
+def _gap_fill(owner: dict, k: int) -> dict:
+    """Morphological closing (4-neighbour): dilate k steps taking the first source's label, then keep a new cell
+    only if its inward distance from the edge of the dilated set is > k. Returns the new owner map."""
+    if k <= 0 or not owner:
+        return owner
+    grown = dict(owner)
+    added = set()
+    frontier = sorted(owner)
+    for _ in range(k):
+        nxt = []
+        for cell in frontier:
+            lab = grown[cell]
+            for dx, dy in _NB4:
+                n = (cell[0] + dx, cell[1] + dy)
+                if n not in grown:
+                    grown[n] = lab
+                    added.add(n)
+                    nxt.append(n)
+        frontier = sorted(nxt)
+    if not added:
+        return owner
+    dist = {}
+    layer = sorted(q for q in grown if any((q[0] + dx, q[1] + dy) not in grown for dx, dy in _NB4))
+    for q in layer:
+        dist[q] = 1
+    d = 1
+    while layer and d <= k:             # only need to know whether the distance exceeds k
+        d += 1
+        nxt = []
+        for cell in layer:
+            for dx, dy in _NB4:
+                n = (cell[0] + dx, cell[1] + dy)
+                if n in grown and n not in dist:
+                    dist[n] = d
+                    nxt.append(n)
+        layer = nxt
+    out = dict(owner)
+    for cell in added:
+        if dist.get(cell, k + 1) > k:
+            out[cell] = grown[cell]
+    return out
+
+
+def _simplify_ring(pts: list) -> list:
+    """Drop collinear vertices from an open vertex list (circular)."""
+    n = len(pts)
+    keep = []
+    for idx in range(n):
+        a, b, c2 = pts[idx - 1], pts[idx], pts[(idx + 1) % n]
+        if (b[0] - a[0]) * (c2[1] - b[1]) - (b[1] - a[1]) * (c2[0] - b[0]) != 0:
+            keep.append(b)
+    return keep
+
+
+def trace_cells(cells, c: float = 1.0) -> list:
+    """Outline of a set of unit grid cells {(i, j)}: [[exterior, hole, ...], ...] with closed rings scaled by c.
+    Exteriors are counter-clockwise, holes clockwise. Cells touching only at a corner give separate rings."""
+    cells = set(cells)
+    out_edges: dict = {}
+    for (i, j) in cells:
+        if (i, j - 1) not in cells:
+            out_edges.setdefault((i, j), []).append((i + 1, j))
+        if (i + 1, j) not in cells:
+            out_edges.setdefault((i + 1, j), []).append((i + 1, j + 1))
+        if (i, j + 1) not in cells:
+            out_edges.setdefault((i + 1, j + 1), []).append((i, j + 1))
+        if (i - 1, j) not in cells:
+            out_edges.setdefault((i, j + 1), []).append((i, j))
+    rings = []
+    for start in sorted(out_edges):
+        while out_edges.get(start):
+            first = out_edges[start].pop()
+            ring = [start]
+            prev, cur = start, first
+            while cur != start:
+                ring.append(cur)
+                outs = out_edges[cur]
+                if len(outs) == 1:
+                    nxt = outs.pop()
+                else:                 # two ways out (corner touch): always turn most to the left
+                    din = (cur[0] - prev[0], cur[1] - prev[1])
+                    outs.sort(key=lambda e: -(din[0] * (e[1] - cur[1]) - din[1] * (e[0] - cur[0])))
+                    nxt = outs.pop(0)
+                prev, cur = cur, nxt
+            ring = _simplify_ring(ring)
+            if len(ring) >= 3:
+                rings.append(ring)
+    ext, holes = [], []
+    for r in rings:
+        a = _signed_area(r)
+        (ext if a > 0 else holes).append((abs(a), r))
+    polys = [(a, [r]) for a, r in sorted(ext, key=lambda e: (e[0], e[1][0]))]
+    for ha, h in holes:
+        # an edge midpoint of the hole lies inside only its own container (unit edges are never shared by rings)
+        mx, my = (h[0][0] + h[1][0]) / 2.0, (h[0][1] + h[1][1]) / 2.0
+        for a, rs in polys:                 # smallest containing exterior first
+            if a > ha and _ring_contains(rs[0], mx, my):
+                rs.append(h)
+                break
+    return [[[(x * c, y * c) for x, y in r + [r[0]]] for r in rs] for _a, rs in polys]
+
+
+def load_label(parts, max_parts: int = 3):
+    """Short text for what a load came from: parts = (area, text) pairs. One text -> 'R20'; several ->
+    'R20 78% / R40 22%' (integer percent of the total, largest first); beyond max_parts -> ' / +N more'."""
+    merged: dict = {}
+    for a, text in parts:
+        if text is None or str(text) == "":
+            continue
+        merged[str(text)] = merged.get(str(text), 0.0) + float(a)
+    if not merged:
+        return None
+    items = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+    if len(items) == 1:
+        return items[0][0]
+    total = sum(a for _t, a in items) or 1.0
+    shown = [f"{t} {round(100.0 * a / total)}%" for t, a in items[:max_parts]]
+    out = " / ".join(shown)
+    if len(items) > max_parts:
+        out += f" / +{len(items) - max_parts} more"
+    return out
+
+
+def _top(d: dict):
+    return max(d.items(), key=lambda kv: (kv[1], kv[0]))[0] if d else None
+
+
+def _catchment_labels(node_loads) -> tuple:
+    """(label, rcode, zone) for one node from its land use loads (dicts from calculate)."""
+    parts, rc, zn = [], {}, {}
+    for ld in node_loads:
+        za = ld.get("zone_area") or {}
+        for z, a in za.items():
+            zn[z] = zn.get(z, 0.0) + a
+        if ld["land_use"] == "residential" and ld["rcode"]:
+            parts.append((ld["area"], ld["rcode"]))
+            rc[ld["rcode"]] = rc.get(ld["rcode"], 0.0) + ld["area"]
+        else:
+            parts.append((ld["area"], _top(za)))
+    return load_label(parts), _top(rc), _top(zn)
+
+
+def build_catchments(polys, sindex, us_node, opts: Options) -> tuple:
+    """Per-node polygons of the loaded land (visual only; no load, area or flow comes from here)."""
+    c = float(opts.polygon_cell_m)
+    est = sum(p.area() for p in polys)
+    coarsened = False
+    while est / (c * c) > MAX_POLYGON_CELLS:
+        c *= 2.0
+        coarsened = True
+    owner = _grid_owners(polys, sindex, us_node, c, opts.max_distance_m)
+    owner = _gap_fill(owner, int(round(opts.polygon_gap_m / c)))
+    by_node: dict = {}
+    for cell, node in owner.items():
+        by_node.setdefault(node, []).append(cell)
+    out = []
+    for node in sorted(by_node):
+        cells = by_node[node]
+        n = len(cells)
+        mx = sum(i + 0.5 for i, _j in cells) / n
+        my = sum(j + 0.5 for _i, j in cells) / n
+        bi, bj = min(cells, key=lambda q: ((q[0] + 0.5 - mx) ** 2 + (q[1] + 0.5 - my) ** 2, q))
+        polygons = trace_cells(cells, c)
+        out.append({"node_id": node, "polygons": polygons, "area_ha": n * c * c / 1e4, "loaded_ha": 0.0,
+                    "adwf_lps": 0.0, "parts": len(polygons), "label_xy": ((bi + 0.5) * c, (bj + 0.5) * c)})
+    return out, {"cell": c, "coarsened": coarsened}
 
 
 # ------------------------------------------------------------------ GeoPackage blobs
