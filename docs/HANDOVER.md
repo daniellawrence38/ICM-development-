@@ -2,7 +2,7 @@ Branch: **`main`** (default; the 2026-11-26/27 + 12-01 session's `claude/icm-con
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 16 (gravity connectivity to outfalls, where we stopped), then 15 (existing demand from land
+**Start here: section 17 (sub-catchment polygons for ICM; pump run time calibration design, where we stopped), then 16 (gravity connectivity to outfalls), then 15 (existing demand from land
 use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and 11.**
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
@@ -716,3 +716,59 @@ Next (one step at a time):
    542264882); overflow pipe inverts at the wet well must be at overflow level or ICM will route dry weather flow
    down them (check in ICM); ICM Waste Water / Trade Waste events (section 15 item 1) still to set up.
 
+
+## 17. 2026-12-01 (session `ccr-ab35c1de-f7ofm2`): sub-catchment polygons for ICM; pump run time calibration (design)
+
+User: "I need to be able to calibrate the run time of the pump stations and therefore the upstream flows based on
+actual run time data. Any ideas how to do this best? Also it would be good if the land use subcatchments had a
+visual polygon when importing to icm". Opus orchestrated, two Sonnet agents in worktrees (disjoint files, one table
+contract), Opus reviewed and cherry-picked. Python only (no Rust): install = `wwnet-arcgis-update` + Update WWNet +
+right-click toolbox > Refresh (new parameters).
+
+### Sub-catchment polygons (built, NOT yet run in Pro / ICM)
+- `demand.build_catchments()` (core, stdlib): 5 m grid aligned to multiples of the cell in EPSG:7850; cells whose
+  centre is in a LOADED zone (not class zero; unmatched included; first zone wins) go to the nearest sewer's US node
+  within the max distance (same rule as the loading, existing `SewerIndex`); morphological closing (4-neighbour,
+  k = gap / cell; dilate with first-source labels, keep a new cell only if its inward distance > k) splits road gaps
+  up to 2 x gap between neighbours without inflating the outer edge; `trace_cells` outlines each node's cells
+  (CCW exteriors, CW holes, corner touch = turn most left, collinear vertices dropped, no smoothing). Cell doubles when
+  the estimate exceeds 3,000,000 cells. Benchmark 1,521 ha / 3,042 sewers: 7.9 s here. VISUAL ONLY: no load, area or
+  flow changes (`area_ha` = cells incl. gap fill; `loaded_ha` = the LU rows' net area; they differ by a few %).
+- Calculate Existing Demand: parameters *Sub-catchment polygon cell size (m; 0 = no polygons)* (5) and *gap fill (m)*
+  (10), category Options; table **`wwn_land_use_catchments`** (Python-created, not in `templates/schema.sql`):
+  `geom MULTIPOLYGON, node_id UNIQUE, area_ha, loaded_ha, adwf_lps, parts, label_x, label_y, run_at`, rewritten
+  every run (emptied with cell 0), layer "Land use sub-catchments" (hollow dark-blue outline).
+- Export To ICM: `ICM_Subcatchments` is now a **POLYGON** feature class: the node's polygon (read through arcpy with
+  the output SR, so GDA94 projects), else a 36-vertex circle of `total_area` on the node (what ICM draws itself);
+  x / y = the polygon's `labelPoint`, circles keep the node. `total_area` unchanged (load area), contributing_area 0.
+  Message "Sub-catchment boundaries: N land-use polygons, M circles of total_area (no polygon), K multi-part";
+  warnings for stale polygons (node not exported -> re-run demand) and multi-part polygons. Notes updated.
+- Tests: shared core 232 + 1 skipped, toolbox 354, pyflakes clean.
+- Unknown: whether ODIC accepts **multi-part** polygon boundaries (web search inconclusive) and whether the saved
+  ODIC sub-catchment config takes the polygon class unchanged; `labelPoint` of a cursor-projected polygon in real Pro.
+
+### Pump run time calibration (recommended to the user; NOT built, waiting for their data format)
+Dry day: inflow volume = pumped volume = sum(run hours x pump rate). The pump rate is the weak point: register design
+flow (column AF) reproduces run hours exactly but biases flows by the pump's drift (often -10 to -30 %). Rate
+sources in order: rising main flow meter; drawdown test; SCADA cycles (volumetric: Q_in = A dh / t_fill, Q_pump =
+A dh (1/t_fill + 1/t_pump), A and start / stop levels from the register, median of night cycles). Then: dry days
+(Dec-Mar, no rain on the day or 2 days before at BoM 009021, exclude Christmas-mid January; weekday / weekend
+separately), median daily run hours; local inflow = measured - upstream stations' measured (cascade from the model:
+rising main discharge -> next wet well); factor = measured local / modelled local (flag outside ~0.6-1.5); night
+minimum -> ICM base flow (infiltration) where hourly data exists, the rest via per capita flow; ICM: one wastewater
+(and trade) profile per pump station catchment, per capita = 180 x factor; validate with simulated vs SCADA run
+hours / day and starts / h per pump (Run Simulation already reports run % and starts / h).
+Proposed tool: Calibrate From Pump Run Times (column map TOML like the register import; dry-day filter; cascade;
+calibration table + pump station catchment layer coloured by factor; Export To ICM writes wastewater_profile per
+station + a profile -> per capita flow table for the Waste Water event).
+**Asked the user (no answer yet):** what the run time data looks like (daily run hours per pump / hourly / start-stop
+events / wet well levels; xlsx or csv; headers + ~5 rows pasted in chat, not uploaded: public repo); any flow meters
+or recent drawdown tests.
+
+### Where we stopped (next session starts here) — end of the 2026-12-01 (ccr-ab35c1de) session
+1. User installs the `wwnet-arcgis-update` artifact of this branch's tip (Update WWNet, Refresh toolbox), re-runs
+   Calculate Existing Demand on EdenHillv12 (polygons on by default), checks the "Sub-catchment polygons" line and
+   the Land use sub-catchments layer, then Export To ICM + ODIC sub-catchment import from the polygon class: does ICM
+   take the boundaries, multi-part ones included? Paste the "Sub-catchment boundaries" line and any ICM errors.
+2. Pump run time calibration: build once the user has described / pasted the run time data (one step at a time).
+3. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace).

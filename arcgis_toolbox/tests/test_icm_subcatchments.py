@@ -1,6 +1,5 @@
 """Export To ICM: foul sub-catchments, one per loaded node (land-use LU-* rows, other sub-catchments, node loads)."""
 import csv
-import math
 import os
 import sqlite3
 
