@@ -1,4 +1,5 @@
 import ast
+import re
 import subprocess
 import sys
 import zipfile
@@ -82,6 +83,7 @@ UPDATE_MUST = (
     "templates/schema.sql", "rulesets/ds50_v2r4.toml", "templates/demo/pump_register_demo.xlsx", "templates/demo/pump_register_demo.toml",
     "wwnet_arcgis/pump_register.py", "wwnet_arcgis/xlsx.py", "templates/import/watercorp_pump_register.toml",
     "wwnet_arcgis/demand_import.py", "wwnet_shared/core/demand.py", "templates/import/dplh_land_use.toml",
+    "icm_ruby/wwnet_icm_import.rb",
 )
 
 
@@ -158,3 +160,20 @@ def test_extracted_zip_imports_standalone(tmp_path):
                        cwd=str(tmp_path))
     assert r.returncode == 0, r.stderr
     assert float(r.stdout.splitlines()[-1]) > 0
+
+
+SHELL_OUT = re.compile(r"(\bsystem\s*\(|`|%x[({\[]|\bIO\.popen\b|\bexec\s*\(|\bspawn\s*\(|\bOpen3\b|\bKernel\.(system|exec|spawn)\b)")
+
+
+def test_icm_ruby_shipped_and_never_shells_out(tmp_path):
+    """The ICM Ruby scripts ship in both bundles (Update WWNet writes them: not binaries) and never run programs."""
+    z = package.build(tmp_path)
+    with zipfile.ZipFile(z) as zf:
+        rbs = [n for n in zf.namelist() if n.endswith(".rb")]
+        assert package.TOP + "/icm_ruby/wwnet_icm_import.rb" in rbs
+        for n in rbs:
+            code = "\n".join(line for line in zf.read(n).decode("utf-8").splitlines()
+                             if not line.lstrip().startswith("#"))
+            assert not SHELL_OUT.search(code), n
+    from wwnet_arcgis import updater
+    assert not "wwnet_icm_import.rb".endswith(updater.BINARY_SUFFIXES)

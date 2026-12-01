@@ -14,6 +14,7 @@ Layout inside the zip (extract anywhere, then add WWNet.pyt as a toolbox in Pro)
     WWNet-ArcGIS/templates/demo/pump_register_demo.xlsx   demo pump station register (Self Test, Import Pump Station Data)
     WWNet-ArcGIS/templates/demo/pump_register_demo.toml   column map of that demo workbook (Self Test; do not edit)
     WWNet-ArcGIS/rulesets/*.toml
+    WWNet-ArcGIS/icm_ruby/*.rb                InfoWorks ICM Ruby scripts (Export To ICM copies them next to its data)
     WWNet-ArcGIS/bin/wwnet.exe                only with --cli <path>
     WWNet-ArcGIS/vendor/...                   only with --vendor-dir <path> (no-install bundle: anthropic,
                                               pydantic, httpx2, jiter, truststore, typing_extensions,
@@ -110,6 +111,8 @@ def collect(cli: Path | None = None, vendor_dir: Path | None = None, python_only
     files["templates/demo/pump_register_demo.toml"] = REPO / "examples" / "demo" / "pump_register_demo.toml"
     for p in sorted((REPO / "rulesets").glob("*.toml")):
         files[f"rulesets/{p.name}"] = p
+    for p in sorted((HERE / "icm_ruby").glob("*.rb")):
+        files[f"icm_ruby/{p.name}"] = p
     if not python_only:
         if cli:
             files[f"bin/{cli.name}"] = cli
