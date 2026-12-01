@@ -341,8 +341,8 @@ HELP: dict = {
     },
     "ExportToICM": {
         "gpkg": _MODEL,
-        "out_folder": ("Folder for the ICM geodatabase, CSV files, connectivity report and import notes. Created "
-                       "if missing."),
+        "out_folder": ("Folder for the ICM Exchange folder, geodatabase, CSV files, connectivity report and import "
+                       "notes. Created if missing."),
         "out_sr": "Coordinate system of the exported data. Match the ICM network it will be imported into.",
         "dem": ("DEM raster used to fill nodes with no surface level. Blank = leave them empty (reported). "
                 "Not used by the connectivity report only option."),
@@ -350,6 +350,14 @@ HELP: dict = {
                          "overflow pipes are left out."),
         "report_only": ("Write only the connectivity report CSV (sewers with no path to an outfall) and the "
                         "messages. No ICM files are written; runs in seconds."),
+        "icm_method": ("How the network reaches ICM. ICM Exchange script (fast): tables and a Ruby "
+                       "launcher that builds a new network with the ICM API; no geodatabase is written. ODIC (file "
+                       "geodatabase): the geodatabase and CSV files for the Open Data Import Centre. Both: "
+                       "everything."),
+        "icm_database": ("The ICM database the launcher opens: a standalone .icmm path or a workgroup database. "
+                         "Blank = set WWNET_DATABASE in the launcher before running. Not used by the ODIC method."),
+        "icm_group": ("Model group the new network is created in (at the database root; created if missing). "
+                      "Not used by the ODIC method."),
     },
     # ------------------------------------------------------------------ Analysis
     "CheckModel": {

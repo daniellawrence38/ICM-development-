@@ -1344,15 +1344,21 @@ def _export_warnings_and_connectivity(msgs: Messages, data: dict) -> None:
 
 def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
                out_sr_label: str = "GDA2020 / MGA zone 50 (EPSG:7850)", dem: str | None = None,
-               gravity_only: bool = False, report_only: bool = False) -> dict:
+               gravity_only: bool = False, report_only: bool = False, icm_method: str = "Both",
+               icm_database: str = "", icm_group: str = "WWNet") -> dict:
     """Write <stem>_ICM.gdb (ICM_Nodes, ICM_Conduits incl. rising mains, ICM_Pumps when there are pumps),
     the same tables as CSV (+ pump head-discharge tables), a connectivity report CSV and an import-notes
-    file to out_folder. gravity_only: see icm_export.build. report_only: write only the connectivity CSV
-    (no geodatabase, no ICM CSV or notes, no DEM fill); existing ICM files are left untouched."""
+    file to out_folder; and/or the ICM Exchange folder <stem>_ICM_exchange (TSV tables + Ruby launcher).
+    icm_method: icm_export.ICM_METHODS ("Both", "ICM Exchange script" = no geodatabase and no ICM CSVs,
+    "ODIC (file geodatabase)" = the geodatabase and CSVs only). gravity_only: see icm_export.build.
+    report_only: write only the connectivity CSV (no geodatabase, no ICM CSV or notes, no DEM fill); existing
+    ICM files are left untouched."""
     import time
     from . import icm_export, sewer_import
     t0 = t = time.perf_counter()
     tm = {}
+    if icm_method not in icm_export.ICM_METHODS:
+        raise RuntimeError(f"Unknown ICM import method {icm_method!r}: use one of {', '.join(icm_export.ICM_METHODS)}.")
 
     def lap(k):
         nonlocal t
@@ -1390,115 +1396,152 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
             data["warnings"].append(f"{len(nodata)} node(s) are outside the DEM or on NoData: "
                                     + ", ".join(nodata[:20]) + (" ..." if len(nodata) > 20 else ""))
     lap("DEM")
+    icm_database = (icm_database or "").strip()
+    icm_group = (icm_group or "").strip() or "WWNet"
     code = icm_export.OUT_SR.get(out_sr_label, 7850)
     sr = arcpy.SpatialReference(code)
+    transformation = None
     if code != 7850:
         name = sewer_import.choose_gda_transformation(arcpy, sr)
+        transformation = name or None
         if name:
             arcpy.env.geographicTransformations = name
             msgs.info(f"Projecting GDA2020 -> GDA94 with {name}.")
         else:
             msgs.warn("No GDA94 <-> GDA2020 transformation is listed by ArcGIS; coordinates may be ~1.5 m out.")
+    do_gdb = icm_method != icm_export.METHOD_EXCHANGE
+    do_ex = icm_method != icm_export.METHOD_ODIC
     node_tm, conduit_tm, pump_tm, sub_tm, gdb_s = {}, {}, {}, {}, 0.0
-    pumps_csv = hd_csv = subs_csv = None
-    with gpenv.quiet(arcpy):
-        stem = icm_export.safe_stem(gpkg_path)
-        gdb = os.path.join(out_folder, f"{stem}_ICM.gdb")
-        if not arcpy.Exists(gdb):
-            t_gdb = time.perf_counter()
-            arcpy.management.CreateFileGDB(out_folder, f"{stem}_ICM.gdb")
-            gdb_s = time.perf_counter() - t_gdb
-        else:
-            msgs.info(f"Replacing the ICM tables in the existing {gdb}")
-        geo = icm_export.read_pressure_geometry(arcpy, gpkg_path, data, sr) \
-            if any(r.get("_extra") for r in data["nodes"] + data["conduits"]) else {"ps": {}, "rm": {}}
-        xy = icm_export.write_gdb(arcpy, gdb, "ICM_Nodes", "POINT", icm_export.NODE_FIELDS, data["nodes"],
-                                  "node_id", gpkg.table_path(gpkg_path, "wwn_nodes"), "node_id", sr,
-                                  timings=node_tm, extra_geom=icm_export.node_geometry_fn(arcpy, sr, geo))
-        lap("nodes")
-        link_geom = icm_export.link_geometry_fn(arcpy, sr, geo, xy)
-        icm_export.write_gdb(arcpy, gdb, "ICM_Conduits", "POLYLINE", icm_export.CONDUIT_FIELDS, data["conduits"],
-                             "wwn_conduit_id", gpkg.table_path(gpkg_path, "wwn_conduits"), "conduit_id", sr,
-                             timings=conduit_tm, extra_geom=link_geom)
-        lap("conduits")
-        pumps_fc = os.path.join(gdb, "ICM_Pumps")
-        if data["pumps"]:
-            icm_export.write_gdb(arcpy, gdb, "ICM_Pumps", "POLYLINE", icm_export.PUMP_FIELDS, data["pumps"],
-                                 "wwn_pump_id", None, None, sr, timings=pump_tm, extra_geom=link_geom)
-            lap("pumps")
-        elif arcpy.Exists(pumps_fc):            # stale table from an earlier export of this model
-            arcpy.management.Delete(pumps_fc)
-        subs_fc = os.path.join(gdb, "ICM_Subcatchments")
-        subs_path = os.path.join(out_folder, f"{stem}_ICM_subcatchments.csv")
-        if data["subcatchments"]:
-            shapes, labels = icm_export.read_boundaries(arcpy, gpkg_path, data["subcatchments"], sr, gpkg)
-            data["boundaries"] = icm_export.recount_boundaries(data["boundaries"], data["subcatchments"],
-                                                              data["warnings"])
-            no_xy = icm_export.set_subcatchment_xy(data["subcatchments"], xy, labels)
-            if no_xy:
-                data["warnings"].append(f"{no_xy} sub-catchment(s) drain to a node without a location: no x / y.")
-            icm_export.write_gdb(arcpy, gdb, "ICM_Subcatchments", "POLYGON", icm_export.SUBCATCHMENT_FIELDS,
-                                 data["subcatchments"], "subcatchment_id", None, None, sr, timings=sub_tm,
-                                 extra_geom=icm_export.subcatchment_geometry_fn(arcpy, sr, xy, shapes))
-            icm_export.write_csv(subs_path, icm_export.SUBCATCHMENT_FIELDS, data["subcatchments"])
-            subs_csv = subs_path
-            lap("sub-catchments")
-        else:
-            if arcpy.Exists(subs_fc):
-                arcpy.management.Delete(subs_fc)
-            if os.path.isfile(subs_path):
-                os.remove(subs_path)
-        nodes_csv = os.path.join(out_folder, f"{stem}_ICM_nodes.csv")
-        conduits_csv = os.path.join(out_folder, f"{stem}_ICM_conduits.csv")
-        icm_export.write_csv(nodes_csv, icm_export.NODE_FIELDS, data["nodes"], xy=xy)
-        icm_export.write_csv(conduits_csv, icm_export.CONDUIT_FIELDS, data["conduits"])
-        for name in ("pumps", "head_discharge"):
-            path = os.path.join(out_folder, f"{stem}_ICM_{name}.csv")
-            if data[name]:
-                fields = icm_export.PUMP_FIELDS if name == "pumps" else icm_export.HEAD_DISCHARGE_FIELDS
-                icm_export.write_csv(path, fields, data[name])
-                if name == "pumps":
-                    pumps_csv = path
-                else:
-                    hd_csv = path
-            elif os.path.isfile(path):
-                os.remove(path)
-        conn_csv = os.path.join(out_folder, f"{stem}_ICM_connectivity.csv")
-        icm_export.write_csv(conn_csv, icm_export.CONNECTIVITY_FIELDS, data["connectivity"]["rows"])
-        notes = os.path.join(out_folder, f"{stem}_ICM_import_notes.txt")
-        with open(notes, "w", encoding="utf-8") as fh:
-            fh.write(icm_export.notes_text(gpkg_path, out_sr_label, gdb, nodes_csv, conduits_csv, data["warnings"],
-                                           pumps_csv=pumps_csv, hd_csv=hd_csv, head_discharge=data["head_discharge"],
-                                           subcatchments_csv=subs_csv, loading=data["loading"]))
-        k = data["counts"]
-        msgs.info(f"Exported {k['nodes']} node(s), {k['conduits']} gravity sewer(s), {k['rising_mains']} rising "
-                  f"main(s), {k['pumps']} pump(s) and {k['subcatchments']} sub-catchment(s) in {out_sr_label}.")
-        if data["subcatchments"]:
-            lo = data["loading"]
-            msgs.info(f"Sub-catchments (foul, one per loaded node): population {lo['population']:.0f} at "
-                      f"{lo['per_capita_lpd']:g} L/person/day (wastewater profile {icm_export.WASTEWATER_PROFILE}), "
-                      f"trade flow {lo['trade_flow_lps']:.2f} L/s (trade profile {icm_export.TRADE_PROFILE}), "
-                      f"additional foul flow {lo['additional_foul_flow_lps']:.2f} L/s; ADWF {lo['adwf_lps']:.2f} L/s. "
-                      "Set the per capita flow and diurnal factors in ICM's Waste Water / Trade Waste events.")
-            msgs.info(icm_export.boundaries_message(data["boundaries"]))
-        _export_warnings_and_connectivity(msgs, data)
-        msgs.info(f"Connectivity report (every dead end, closed loop, isolated node and outfall): {conn_csv}")
+    pumps_csv = hd_csv = subs_csv = gdb = nodes_csv = conduits_csv = None
+    stem = icm_export.safe_stem(gpkg_path)
+    if do_gdb:
+        with gpenv.quiet(arcpy):
+            gdb = os.path.join(out_folder, f"{stem}_ICM.gdb")
+            if not arcpy.Exists(gdb):
+                t_gdb = time.perf_counter()
+                arcpy.management.CreateFileGDB(out_folder, f"{stem}_ICM.gdb")
+                gdb_s = time.perf_counter() - t_gdb
+            else:
+                msgs.info(f"Replacing the ICM tables in the existing {gdb}")
+            geo = icm_export.read_pressure_geometry(arcpy, gpkg_path, data, sr) \
+                if any(r.get("_extra") for r in data["nodes"] + data["conduits"]) else {"ps": {}, "rm": {}}
+            xy = icm_export.write_gdb(arcpy, gdb, "ICM_Nodes", "POINT", icm_export.NODE_FIELDS, data["nodes"],
+                                      "node_id", gpkg.table_path(gpkg_path, "wwn_nodes"), "node_id", sr,
+                                      timings=node_tm, extra_geom=icm_export.node_geometry_fn(arcpy, sr, geo))
+            lap("nodes")
+            link_geom = icm_export.link_geometry_fn(arcpy, sr, geo, xy)
+            icm_export.write_gdb(arcpy, gdb, "ICM_Conduits", "POLYLINE", icm_export.CONDUIT_FIELDS, data["conduits"],
+                                 "wwn_conduit_id", gpkg.table_path(gpkg_path, "wwn_conduits"), "conduit_id", sr,
+                                 timings=conduit_tm, extra_geom=link_geom)
+            lap("conduits")
+            pumps_fc = os.path.join(gdb, "ICM_Pumps")
+            if data["pumps"]:
+                icm_export.write_gdb(arcpy, gdb, "ICM_Pumps", "POLYLINE", icm_export.PUMP_FIELDS, data["pumps"],
+                                     "wwn_pump_id", None, None, sr, timings=pump_tm, extra_geom=link_geom)
+                lap("pumps")
+            elif arcpy.Exists(pumps_fc):            # stale table from an earlier export of this model
+                arcpy.management.Delete(pumps_fc)
+            subs_fc = os.path.join(gdb, "ICM_Subcatchments")
+            subs_path = os.path.join(out_folder, f"{stem}_ICM_subcatchments.csv")
+            if data["subcatchments"]:
+                shapes, labels = icm_export.read_boundaries(arcpy, gpkg_path, data["subcatchments"], sr, gpkg)
+                data["boundaries"] = icm_export.recount_boundaries(data["boundaries"], data["subcatchments"],
+                                                                  data["warnings"])
+                no_xy = icm_export.set_subcatchment_xy(data["subcatchments"], xy, labels)
+                if no_xy:
+                    data["warnings"].append(f"{no_xy} sub-catchment(s) drain to a node without a location: no x / y.")
+                icm_export.write_gdb(arcpy, gdb, "ICM_Subcatchments", "POLYGON", icm_export.SUBCATCHMENT_FIELDS,
+                                     data["subcatchments"], "subcatchment_id", None, None, sr, timings=sub_tm,
+                                     extra_geom=icm_export.subcatchment_geometry_fn(arcpy, sr, xy, shapes))
+                icm_export.write_csv(subs_path, icm_export.SUBCATCHMENT_FIELDS, data["subcatchments"])
+                subs_csv = subs_path
+                lap("sub-catchments")
+            else:
+                if arcpy.Exists(subs_fc):
+                    arcpy.management.Delete(subs_fc)
+                if os.path.isfile(subs_path):
+                    os.remove(subs_path)
+            nodes_csv = os.path.join(out_folder, f"{stem}_ICM_nodes.csv")
+            conduits_csv = os.path.join(out_folder, f"{stem}_ICM_conduits.csv")
+            icm_export.write_csv(nodes_csv, icm_export.NODE_FIELDS, data["nodes"], xy=xy)
+            icm_export.write_csv(conduits_csv, icm_export.CONDUIT_FIELDS, data["conduits"])
+            for name in ("pumps", "head_discharge"):
+                path = os.path.join(out_folder, f"{stem}_ICM_{name}.csv")
+                if data[name]:
+                    fields = icm_export.PUMP_FIELDS if name == "pumps" else icm_export.HEAD_DISCHARGE_FIELDS
+                    icm_export.write_csv(path, fields, data[name])
+                    if name == "pumps":
+                        pumps_csv = path
+                    else:
+                        hd_csv = path
+                elif os.path.isfile(path):
+                    os.remove(path)
+    exchange = None
+    if do_ex:
+        exchange = _export_icm_exchange(arcpy, msgs, gpkg_path, out_folder, data, stem, code, sr, transformation,
+                                        icm_database, icm_group)
+        lap("ICM Exchange")
+    conn_csv = os.path.join(out_folder, f"{stem}_ICM_connectivity.csv")
+    icm_export.write_csv(conn_csv, icm_export.CONNECTIVITY_FIELDS, data["connectivity"]["rows"])
+    notes = os.path.join(out_folder, f"{stem}_ICM_import_notes.txt")
+    with open(notes, "w", encoding="utf-8") as fh:
+        fh.write(icm_export.notes_text(gpkg_path, out_sr_label, gdb, nodes_csv, conduits_csv, data["warnings"],
+                                       pumps_csv=pumps_csv, hd_csv=hd_csv, head_discharge=data["head_discharge"],
+                                       subcatchments_csv=subs_csv, loading=data["loading"], exchange=exchange))
+    k = data["counts"]
+    msgs.info(f"Exported {k['nodes']} node(s), {k['conduits']} gravity sewer(s), {k['rising_mains']} rising "
+              f"main(s), {k['pumps']} pump(s) and {k['subcatchments']} sub-catchment(s) in {out_sr_label}.")
+    if data["subcatchments"]:
+        lo = data["loading"]
+        msgs.info(f"Sub-catchments (foul, one per loaded node): population {lo['population']:.0f} at "
+                  f"{lo['per_capita_lpd']:g} L/person/day (wastewater profile {icm_export.WASTEWATER_PROFILE}), "
+                  f"trade flow {lo['trade_flow_lps']:.2f} L/s (trade profile {icm_export.TRADE_PROFILE}), "
+                  f"additional foul flow {lo['additional_foul_flow_lps']:.2f} L/s; ADWF {lo['adwf_lps']:.2f} L/s. "
+                  "Set the per capita flow and diurnal factors in ICM's Waste Water / Trade Waste events.")
+        msgs.info(icm_export.boundaries_message(data["boundaries"]))
+    _export_warnings_and_connectivity(msgs, data)
+    if exchange:
+        for w in exchange["warnings"]:
+            msgs.warn(w)
+        msgs.info(f"ICM Exchange folder: {exchange['folder']} ; launcher: {exchange['launcher']} ; run it with: "
+                  f"{exchange['command']} (or in ICM: Network > Run Ruby Script...)")
+        if not icm_database:
+            msgs.warn(f"ICM database not given: set WWNET_DATABASE in {exchange['launcher']} before running.")
+    msgs.info(f"Connectivity report (every dead end, closed loop, isolated node and outfall): {conn_csv}")
+    if do_gdb:
         msgs.info(f"Geodatabase: {gdb}")
         msgs.info(f"CSV: {nodes_csv} ; {conduits_csv}" + "".join(f" ; {x}" for x in (pumps_csv, hd_csv, subs_csv)
                                                                   if x))
-        msgs.info(f"Import notes (field mapping for ICM's Open Data Import Centre): {notes}")
-        lap("CSV/notes")
+    msgs.info(f"Import notes (field mapping for ICM's Open Data Import Centre and the ICM Exchange script): {notes}")
+    lap("CSV/notes")
     msgs.info("Timing: " + ", ".join(f"{k} {v:.1f} s" for k, v in tm.items())
               + f", total {time.perf_counter() - t0:.1f} s")
     tkeys = ("exists", "delete", "create", "fields", "copy")
-    msgs.info("Timing ICM_Nodes: " + ", ".join([f"create gdb {gdb_s:.1f} s"]
-                                              + [f"{k} {node_tm.get(k, 0.0):.1f} s" for k in tkeys]))
-    msgs.info("Timing ICM_Conduits: " + ", ".join(f"{k} {conduit_tm.get(k, 0.0):.1f} s" for k in tkeys))
-    if pump_tm:
-        msgs.info("Timing ICM_Pumps: " + ", ".join(f"{k} {pump_tm.get(k, 0.0):.1f} s" for k in tkeys))
-    if sub_tm:
-        msgs.info("Timing ICM_Subcatchments: " + ", ".join(f"{k} {sub_tm.get(k, 0.0):.1f} s" for k in tkeys))
+    if do_gdb:
+        msgs.info("Timing ICM_Nodes: " + ", ".join([f"create gdb {gdb_s:.1f} s"]
+                                                  + [f"{k} {node_tm.get(k, 0.0):.1f} s" for k in tkeys]))
+        msgs.info("Timing ICM_Conduits: " + ", ".join(f"{k} {conduit_tm.get(k, 0.0):.1f} s" for k in tkeys))
+        if pump_tm:
+            msgs.info("Timing ICM_Pumps: " + ", ".join(f"{k} {pump_tm.get(k, 0.0):.1f} s" for k in tkeys))
+        if sub_tm:
+            msgs.info("Timing ICM_Subcatchments: " + ", ".join(f"{k} {sub_tm.get(k, 0.0):.1f} s" for k in tkeys))
     return {"gdb": gdb, "nodes_csv": nodes_csv, "conduits_csv": conduits_csv, "connectivity_csv": conn_csv,
             "pumps_csv": pumps_csv,
-            "head_discharge_csv": hd_csv, "subcatchments_csv": subs_csv, "notes": notes, **data}
+            "head_discharge_csv": hd_csv, "subcatchments_csv": subs_csv, "notes": notes, "exchange": exchange,
+            **data}
+
+
+def _export_icm_exchange(arcpy, msgs: Messages, gpkg_path: str, out_folder: str, data: dict, stem: str, code: int,
+                         sr, transformation, database: str, group: str) -> dict:
+    """Write <out_folder>/<stem>_ICM_exchange (TSV tables, manifest, Ruby library and launcher). Positions are read
+    from the GeoPackage with sqlite3; the GDA94 option projects geometry objects (no geoprocessing tool)."""
+    from . import icm_export
+    from . import __version__
+    geo = icm_export.exchange_geometry(gpkg_path, data)
+    if code != 7850:
+        geo = icm_export.project_geometry(arcpy, geo, sr, transformation)
+    icm_export.apply_exchange_boundaries(data, geo)
+    return icm_export.write_exchange(os.path.join(out_folder, f"{stem}_ICM_exchange"), data, geo,
+                                     gpkg_path=gpkg_path, srid=code, stem=stem, version=__version__,
+                                     database=database, group=group or "WWNet")
 

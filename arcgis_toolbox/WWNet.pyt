@@ -1089,9 +1089,10 @@ class PlotHydrograph(_Tool):
 
 class ExportToICM(_Tool):
     label = "Export To ICM"
-    description = ("Write the model's nodes, gravity sewers, rising mains and pumps with InfoWorks ICM field names "
-                   "(file geodatabase + CSV + field-mapping notes) for ICM's Open Data Import Centre, and report "
-                   "which sewers have no path to an outfall (and why).")
+    description = ("Write the model's nodes, gravity sewers, rising mains, pumps and sub-catchments for InfoWorks ICM: "
+                   "an ICM Exchange folder (tables + a Ruby launcher that builds the network) and / or a file "
+                   "geodatabase + CSV for the Open Data Import Centre, and report which sewers have no path to an "
+                   "outfall (and why).")
     category = CAT_EXPORT
 
     def getParameterInfo(self):
@@ -1105,13 +1106,26 @@ class ExportToICM(_Tool):
                 _p("gravity_only", "Gravity sewers only (wet wells as outfalls)",
                    "GPBoolean", required=False, default=False),
                 _p("report_only", "Connectivity report only (no ICM files)",
-                   "GPBoolean", required=False, default=False), _model_out()]
+                   "GPBoolean", required=False, default=False),
+                _p("icm_method", "ICM import method", "GPString", required=False, default=ie.ICM_METHODS[0],
+                   values=ie.ICM_METHODS, category="ICM Exchange"),
+                _p("icm_database", "ICM database (optional)", "GPString", required=False, category="ICM Exchange"),
+                _p("icm_group", "ICM model group", "GPString", required=False, default="WWNet",
+                   category="ICM Exchange"), _model_out()]
+
+    def update(self, p):
+        from wwnet_arcgis import icm_export as ie
+        exchange = p.text("icm_method", ie.ICM_METHODS[0]) != ie.METHOD_ODIC
+        for name in ("icm_database", "icm_group"):
+            p[name].enabled = exchange
 
     def run(self, p, msgs):
         path = p.text("gpkg")
         impl.export_icm(arcpy, msgs, path, p.text("out_folder"),
                         p.text("out_sr") or "GDA2020 / MGA zone 50 (EPSG:7850)", dem=p.text("dem"),
-                        gravity_only=p.flag("gravity_only"), report_only=p.flag("report_only"))
+                        gravity_only=p.flag("gravity_only"), report_only=p.flag("report_only"),
+                        icm_method=p.text("icm_method") or "Both", icm_database=p.text("icm_database") or "",
+                        icm_group=p.text("icm_group") or "WWNet")
         return path
 
 

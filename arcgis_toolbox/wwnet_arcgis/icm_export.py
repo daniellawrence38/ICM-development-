@@ -1230,10 +1230,26 @@ def write_csv(path: str, fields: list, rows: list, xy: dict | None = None, id_ke
             w.writerow(vals)
 
 
-def notes_text(gpkg_path: str, out_sr_label: str, gdb: str, nodes_csv: str, conduits_csv: str,
-               warnings: list, pumps_csv: str | None = None, hd_csv: str | None = None,
+def notes_text(gpkg_path: str, out_sr_label: str, gdb: str | None, nodes_csv: str | None,
+               conduits_csv: str | None, warnings: list, pumps_csv: str | None = None, hd_csv: str | None = None,
                head_discharge: list | None = None, subcatchments_csv: str | None = None,
-               loading: dict | None = None) -> str:
+               loading: dict | None = None, exchange: dict | None = None) -> str:
+    """The import notes. `gdb` None = ICM Exchange only (no ODIC files): just the exchange section."""
+    if gdb is None:
+        lines = [f"WWNet -> InfoWorks ICM export of {gpkg_path}", f"Coordinate system: {out_sr_label}", ""]
+        lines += exchange_notes(exchange) if exchange else []
+        lo = loading or {}
+        if lo:
+            lines.append(f"  Totals: population {lo.get('population', 0):.0f}, trade flow "
+                         f"{lo.get('trade_flow_lps', 0):.2f} L/s, additional foul flow "
+                         f"{lo.get('additional_foul_flow_lps', 0):.2f} L/s, ADWF {lo.get('adwf_lps', 0):.2f} L/s "
+                         f"(per capita flow {lo.get('per_capita_lpd', 180):g} L/person/day, wastewater profile "
+                         f"{WASTEWATER_PROFILE}, trade profile {TRADE_PROFILE}: set the profiles in ICM)")
+        lines += ["", "Not exported: diurnal profiles (set them in the ICM Waste Water / Trade Waste events), standby "
+                      "pumps."]
+        if warnings:
+            lines += ["", "Warnings"] + [f"  - {w}" for w in warnings]
+        return "\n".join(lines) + "\n"
     lines = [
         f"WWNet -> InfoWorks ICM export of {gpkg_path}",
         f"Coordinate system: {out_sr_label}",
@@ -1349,6 +1365,8 @@ def notes_text(gpkg_path: str, out_sr_label: str, gdb: str, nodes_csv: str, cond
         lines.append(f"  Totals: population {lo.get('population', 0):.0f}, trade flow {lo.get('trade_flow_lps', 0):.2f}"
                      f" L/s, additional foul flow {lo.get('additional_foul_flow_lps', 0):.2f} L/s, ADWF "
                      f"{lo.get('adwf_lps', 0):.2f} L/s")
+    if exchange:
+        lines += [""] + exchange_notes(exchange)
     lines += ["", "Not exported: diurnal profiles (set them in the ICM Waste Water / Trade Waste events), standby "
                   "pumps" + ("" if subcatchments_csv else ", loads (the model has none)") + "."]
     if warnings:
@@ -1664,3 +1682,475 @@ def _copy_ground(nodes: list):
         if n.get("ground_level") is None and src is not None and src.get("ground_level") is not None:
             n["ground_level"] = src["ground_level"]
             n["wwn_ground_source"] = "wet well"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# ICM Exchange: plain TSV tables + a Ruby launcher (docs/ICM_EXCHANGE.md is the data contract). No geodatabase, no
+# geoprocessing: positions come straight from the GeoPackage; the GDA94 option projects geometry objects.
+# ---------------------------------------------------------------------------------------------------------------
+METHOD_BOTH, METHOD_EXCHANGE, METHOD_ODIC = "Both", "ICM Exchange script", "ODIC (file geodatabase)"
+ICM_METHODS = (METHOD_BOTH, METHOD_EXCHANGE, METHOD_ODIC)
+EXCHANGE_FORMAT = "wwnet-icm-exchange 1"
+EXCHANGE_TABLES = ("hw_node", "hw_head_discharge", "hw_conduit", "hw_pump", "hw_subcatchment")
+RUBY_LIBRARY = "wwnet_icm_import.rb"
+ICM_EXE_PLACEHOLDER = "<ICM install folder>"
+
+# ICM native unit factors applied to the WWNet (gdb / CSV) value: L/s -> m3/s.
+EXCHANGE_UNITS = {
+    "hw_head_discharge": {"discharge": 0.001},
+    "hw_pump": {"discharge": 0.001},
+    "hw_subcatchment": {"trade_flow": 0.001, "additional_foul_flow": 0.001},
+}
+# WWNet fields carried in ICM user fields: table -> [(user field, WWNet field)].
+ICM_USER_FIELDS = {
+    "hw_node": [("user_text_1", "wwn_outfall"), ("user_text_2", "wwn_connectivity"), ("user_text_3", "wwn_node_type"),
+                ("user_text_4", "wwn_outfall_reason"), ("user_text_5", "wwn_floor_source"),
+                ("user_text_6", "wwn_ground_source"), ("user_text_7", "status")],
+    "hw_conduit": [("user_text_1", "wwn_conduit_id"), ("user_text_2", "wwn_link_kind"), ("user_text_3", "wwn_outfall"),
+                   ("user_text_4", "wwn_connectivity"), ("user_text_5", "material"), ("user_text_6", "status")],
+    "hw_pump": [("user_text_1", "wwn_pump_id"), ("user_text_2", "wwn_ps_id"), ("user_text_3", "wwn_role")],
+    "hw_subcatchment": [("user_text_1", "wwn_label"), ("user_text_2", "wwn_rcodes"),
+                        ("user_number_1", "wwn_adwf_lps"), ("user_number_2", "wwn_residential_ha"),
+                        ("user_number_3", "wwn_commercial_ha"), ("user_number_4", "wwn_industrial_ha")],
+}
+# (ICM field, kind s / n / a, key in the build() row dict; "@..." = computed from the geometry)
+_BASE_COLUMNS = {
+    "hw_node": [("node_id", "s", "node_id"), ("node_type", "s", "node_type"), ("system_type", "s", "system_type"),
+                ("x", "n", "@x"), ("y", "n", "@y"), ("ground_level", "n", "ground_level"),
+                ("flood_level", "n", "flood_level"), ("flood_type", "s", "flood_type"),
+                ("chamber_floor", "n", "chamber_floor"), ("chamber_area", "n", "chamber_area"),
+                ("shaft_area", "n", "shaft_area"), ("asset_id", "s", "asset_id"), ("notes", "s", "notes")],
+    "hw_head_discharge": [("head_discharge_id", "s", "head_discharge_id"), ("head", "n", "head"),
+                          ("discharge", "n", "discharge")],
+    "hw_conduit": [("us_node_id", "s", "us_node_id"), ("link_suffix", "s", "link_suffix"),
+                   ("ds_node_id", "s", "ds_node_id"), ("system_type", "s", "system_type"),
+                   ("us_invert", "n", "us_invert"), ("ds_invert", "n", "ds_invert"),
+                   ("conduit_length", "n", "conduit_length"), ("shape", "s", "conduit_shape"),
+                   ("conduit_width", "n", "conduit_width"), ("conduit_height", "n", "conduit_height"),
+                   ("solution_model", "s", "solution_model"), ("us_headloss_type", "s", "us_headloss_type"),
+                   ("ds_headloss_type", "s", "ds_headloss_type"), ("roughness_type", "s", "roughness_type"),
+                   ("bottom_roughness_CW", "n", "bottom_roughness_CW"), ("top_roughness_CW", "n", "top_roughness_CW"),
+                   ("bottom_roughness_HW", "n", "bottom_roughness_HW"), ("top_roughness_HW", "n", "top_roughness_HW"),
+                   ("asset_id", "s", "asset_id"), ("notes", "s", "notes"), ("point_array", "a", "@point_array")],
+    "hw_pump": [("us_node_id", "s", "us_node_id"), ("link_suffix", "s", "link_suffix"),
+                ("ds_node_id", "s", "ds_node_id"), ("system_type", "s", "system_type"),
+                ("link_type", "s", "link_type"), ("switch_on_level", "n", "switch_on_level"),
+                ("switch_off_level", "n", "switch_off_level"), ("discharge", "n", "discharge"),
+                ("head_discharge_id", "s", "head_discharge_id"), ("notes", "s", "notes")],
+    "hw_subcatchment": [("subcatchment_id", "s", "subcatchment_id"), ("node_id", "s", "node_id"),
+                        ("system_type", "s", "system_type"), ("total_area", "n", "total_area"),
+                        ("contributing_area", "n", "contributing_area"), ("connectivity", "n", "connectivity"),
+                        ("population", "n", "population"), ("wastewater_profile", "n", "wastewater_profile"),
+                        ("trade_flow", "n", "trade_flow"), ("trade_profile", "n", "trade_profile"),
+                        ("additional_foul_flow", "n", "additional_foul_flow"), ("x", "n", "@x"), ("y", "n", "@y"),
+                        ("boundary_array", "a", "@boundary_array"), ("notes", "s", "notes")],
+}
+
+
+def _exchange_columns() -> dict:
+    out = {}
+    for table, cols in _BASE_COLUMNS.items():
+        extra = [(u, "n" if u.startswith("user_number") else "s", w) for u, w in ICM_USER_FIELDS.get(table, [])]
+        out[table] = list(cols) + extra
+    return out
+
+
+EXCHANGE_COLUMNS = _exchange_columns()
+
+
+def _wkb_of(blob):
+    """The WKB bytes of a GeoPackage geometry blob, or None (not a GeoPackage blob / empty geometry)."""
+    if not blob or blob[:2] != b"GP":
+        return None
+    env = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get((blob[3] >> 1) & 7)
+    if env is None or blob[3] & 0x10:            # unknown envelope / empty geometry flag
+        return None
+    wkb = blob[8 + env:]
+    return wkb if len(wkb) >= 5 else None
+
+
+def _read_polygon_rings(wkb, off, bo, step):
+    nr = struct.unpack(bo + "I", wkb[off:off + 4])[0]
+    off += 4
+    rings = []
+    for _ in range(nr):
+        n = struct.unpack(bo + "I", wkb[off:off + 4])[0]
+        off += 4
+        rings.append([struct.unpack(bo + "dd", wkb[off + step * i:off + step * i + 16]) for i in range(n)])
+        off += step * n
+    return rings, off
+
+
+def _gpkg_polygons(blob):
+    """[[ring, ...] per polygon] (exterior ring first) of a GeoPackage POLYGON / MULTIPOLYGON blob, else None."""
+    wkb = _wkb_of(blob)
+    if wkb is None:
+        return None
+    try:
+        bo = "<" if wkb[0] == 1 else ">"
+        gtype = struct.unpack(bo + "I", wkb[1:5])[0]
+        dims = (2, 3, 3, 4)[(gtype // 1000) % 4]
+        if gtype % 1000 == 3:
+            return [_read_polygon_rings(wkb, 5, bo, 8 * dims)[0]]
+        if gtype % 1000 != 6:
+            return None
+        n = struct.unpack(bo + "I", wkb[5:9])[0]
+        off, polys = 9, []
+        for _ in range(n):
+            bo2 = "<" if wkb[off] == 1 else ">"
+            g2 = struct.unpack(bo2 + "I", wkb[off + 1:off + 5])[0]
+            rings, off = _read_polygon_rings(wkb, off + 5, bo2, 8 * (2, 3, 3, 4)[(g2 // 1000) % 4])
+            polys.append(rings)
+        return polys
+    except (struct.error, IndexError):
+        return None
+
+
+def _ring_area(ring) -> float:
+    return abs(0.5 * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])))
+
+
+def _open_ring(ring):
+    """The ring without a repeated closing vertex, as [(x, y)]; None when fewer than 3 vertices remain."""
+    pts = [(float(p[0]), float(p[1])) for p in ring]
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    return pts if len(pts) >= 3 else None
+
+
+def _largest_ring(polys):
+    """(exterior ring of the largest part, number of parts); ring None when there is no usable polygon."""
+    best, best_area = None, -1.0
+    for rings in polys or []:
+        ring = _open_ring(rings[0]) if rings else None
+        if ring is None:
+            continue
+        a = _ring_area(ring)
+        if a > best_area:
+            best, best_area = ring, a
+    return best, len(polys or [])
+
+
+def exchange_geometry(gpkg_path: str, data: dict) -> dict:
+    """Positions for the exchange tables, read straight from the GeoPackage (model CRS, EPSG:7850):
+    {'srid', 'node_xy': {node_id: (x, y)} (incl. pump delivery / rising main start nodes), 'conduit_lines':
+    {conduit_id: [(x, y)]}, 'rm_lines': {rm_id: [(x, y)]}, 'polygons': {node_id: {'ring', 'label', 'parts'}}}.
+    Extra nodes are placed by the rules of `node_geometry_fn`: the rising main's first vertex, else the pump
+    station point, else the wet well; moved 1 m east when that lands on the wet well."""
+    con = sqlite3.connect(f"file:{gpkg_path}?mode=ro", uri=True)
+    try:
+        tables = _tables(con)
+        want_nodes = {n["node_id"] for n in data["nodes"] if not n.get("_extra")}
+        node_xy = {}
+        for nid, blob in con.execute("SELECT node_id, geom FROM wwn_nodes"):
+            if nid in want_nodes:
+                pts = _gpkg_points(blob, 1)
+                if pts and _xy(pts[0]) is not None:
+                    node_xy[nid] = pts[0]
+        want_c = {c["wwn_conduit_id"] for c in data["conduits"] if not c.get("_extra")}
+        conduit_lines = {}
+        for cid, blob in con.execute("SELECT conduit_id, geom FROM wwn_conduits"):
+            if cid in want_c:
+                pts = _gpkg_points(blob, 2)
+                if pts and len(pts) > 1:
+                    conduit_lines[cid] = pts
+        hints = {h[0] for r in data["nodes"] + data["conduits"] if r.get("_extra") for h in r.get("_geom") or ()}
+        rm_lines, ps = {}, {}
+        if hints & {"rm_line", "rm_start"} and "wwn_rising_mains" in tables:
+            for rid, blob in con.execute("SELECT rm_id, geom FROM wwn_rising_mains"):
+                pts = _gpkg_points(blob, 2)
+                if pts and len(pts) > 1:
+                    rm_lines[rid] = pts
+        if "ps" in hints and "wwn_pump_stations" in tables:
+            for pid, blob in con.execute("SELECT ps_id, geom FROM wwn_pump_stations"):
+                pts = _gpkg_points(blob, 1)
+                if pts and _xy(pts[0]) is not None:
+                    ps[pid] = pts[0]
+        polygons = {}
+        if LAND_USE_CATCHMENTS in tables:
+            cols = {r[1] for r in con.execute(f"PRAGMA table_info({LAND_USE_CATCHMENTS})")}
+            lab = "label_x, label_y" if {"label_x", "label_y"} <= cols else "NULL, NULL"
+            for nid, blob, lx, ly in con.execute(f"SELECT node_id, geom, {lab} FROM {LAND_USE_CATCHMENTS}"):
+                ring, parts = _largest_ring(_gpkg_polygons(blob))
+                polygons[str(nid)] = {"ring": ring, "label": _xy((lx, ly)), "parts": parts}
+    finally:
+        con.close()
+    for n in data["nodes"]:                      # extra nodes, placed as node_geometry_fn does
+        if not n.get("_extra"):
+            continue
+        pt = None
+        for h in n.get("_geom") or ():
+            if h[0] == "rm_start":
+                line = rm_lines.get(h[1])
+                pt = _xy(line[0]) if line else None
+            elif h[0] == "ps":
+                pt = _xy(ps.get(h[1]))
+            elif h[0] == "node":
+                pt = _xy(node_xy.get(h[1]))
+            if pt is not None:
+                break
+        if pt is None:
+            continue
+        ref = _xy(node_xy.get(n.get("_offset_from")))
+        if ref is not None and math.hypot(pt[0] - ref[0], pt[1] - ref[1]) < 0.01:
+            pt = (pt[0] + DELIVERY_OFFSET_M, pt[1])
+        node_xy[n["node_id"]] = pt
+    return {"srid": 7850, "node_xy": node_xy, "conduit_lines": conduit_lines, "rm_lines": rm_lines,
+            "polygons": polygons}
+
+
+def project_geometry(arcpy, geo: dict, sr, transformation=None) -> dict:
+    """`geo` with every point, vertex list and ring projected to `sr` through arcpy geometry objects
+    (`projectAs`, no geoprocessing tool). Returns a new dict; `srid` becomes the output code."""
+    src = arcpy.SpatialReference(geo.get("srid", 7850))
+
+    def proj(g):
+        return g.projectAs(sr, transformation) if transformation else g.projectAs(sr)
+
+    def pt(p):
+        out = proj(arcpy.PointGeometry(arcpy.Point(p[0], p[1]), src)).firstPoint
+        return (float(out.X), float(out.Y))
+
+    def pts_of(part):
+        out = []
+        for p in part:
+            if p is None:
+                break
+            out.append((float(p.X), float(p.Y)))
+        return out
+
+    def line(pts):
+        g = proj(arcpy.Polyline(arcpy.Array([arcpy.Point(x, y) for x, y in pts]), src))
+        return pts_of(g.getPart(0))
+
+    def ring(pts):
+        g = proj(arcpy.Polygon(arcpy.Array([arcpy.Point(x, y) for x, y in pts]), src))
+        return _open_ring(pts_of(g.getPart(0))) or pts
+
+    polys = {nid: {"ring": ring(p["ring"]) if p["ring"] else None, "parts": p["parts"],
+                   "label": pt(p["label"]) if p["label"] else None} for nid, p in geo["polygons"].items()}
+    return {"srid": getattr(sr, "factoryCode", None) or geo.get("srid"),
+            "node_xy": {k: pt(v) for k, v in geo["node_xy"].items()},
+            "conduit_lines": {k: line(v) for k, v in geo["conduit_lines"].items()},
+            "rm_lines": {k: line(v) for k, v in geo["rm_lines"].items()}, "polygons": polys}
+
+
+def _clean_text(v) -> str:
+    return str(v).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _num_text(v) -> str:
+    if isinstance(v, bool):
+        return str(int(v))
+    if isinstance(v, int):
+        return str(v)
+    return repr(float(v))
+
+
+def _coords_text(pts) -> str:
+    return " ".join(repr(round(float(c), 3)) for p in pts for c in p)
+
+
+def _link_points(row: dict, geo: dict):
+    """US -> DS vertices of a conduit / pump row (>= 2), or None when the end nodes have no location."""
+    nxy = geo["node_xy"]
+    a, b = _xy(nxy.get(row["us_node_id"])), _xy(nxy.get(row["ds_node_id"]))
+    line = None
+    for h in row.get("_geom") or ():
+        if h[0] == "rm_line" and geo["rm_lines"].get(h[1]):
+            line = geo["rm_lines"][h[1]]
+            break
+    if line is None and not row.get("_extra"):
+        line = geo["conduit_lines"].get(row.get("wwn_conduit_id"))
+    if line is not None and len(line) >= 2:
+        pts = [(float(x), float(y)) for x, y in line]
+        if a is not None and b is not None:          # drawn against the flow: reverse to US -> DS
+            fwd = math.hypot(pts[0][0] - a[0], pts[0][1] - a[1]) + math.hypot(pts[-1][0] - b[0], pts[-1][1] - b[1])
+            rev = math.hypot(pts[0][0] - b[0], pts[0][1] - b[1]) + math.hypot(pts[-1][0] - a[0], pts[-1][1] - a[1])
+            if rev < fwd:
+                pts.reverse()
+        return pts
+    return [a, b] if a is not None and b is not None else None
+
+
+def _computed(src: str, table: str, r: dict, geo: dict):
+    if table == "hw_node":
+        p = _xy(geo["node_xy"].get(r["node_id"]))
+        return None if p is None else round(p[src == "@y"], 3)
+    if table == "hw_conduit":
+        return _link_points(r, geo)
+    poly = geo["polygons"].get(r["node_id"])
+    ring = poly["ring"] if poly else None
+    if src == "@boundary_array":
+        return ring
+    p = _xy(poly["label"]) if ring and poly.get("label") else None
+    p = p or _xy(geo["node_xy"].get(r["node_id"]))
+    return None if p is None else round(p[src == "@y"], 3)
+
+
+def exchange_tables(data: dict, geo: dict) -> dict:
+    """{table: (header cells, rows of cell strings)} for the five exchange tables (rows empty when the model has
+    none). Units converted (`EXCHANGE_UNITS`), text sanitised, blank = not set, coordinates to 3 decimals."""
+    sources = {"hw_node": data["nodes"], "hw_head_discharge": data["head_discharge"],
+               "hw_conduit": data["conduits"], "hw_pump": data["pumps"], "hw_subcatchment": data["subcatchments"]}
+    out = {}
+    for table in EXCHANGE_TABLES:
+        cols = EXCHANGE_COLUMNS[table]
+        units = EXCHANGE_UNITS.get(table, {})
+        rows = []
+        for r in sources[table]:
+            cells = []
+            for field, kind, src in cols:
+                if src.startswith("@"):
+                    v = _computed(src, table, r, geo)
+                else:
+                    v = r.get(src)
+                    if v is not None and field in units:
+                        v = round(float(v) * units[field], 10)
+                if v is None or v == "":
+                    cells.append("")
+                elif kind == "s":
+                    cells.append(_clean_text(v))
+                elif kind == "n":
+                    cells.append(_num_text(v))
+                else:
+                    cells.append(_coords_text(v))
+            rows.append(cells)
+        out[table] = ([f"{f}:{k}" for f, k, _ in cols], rows)
+    return out
+
+
+def apply_exchange_boundaries(data: dict, geo: dict) -> None:
+    """A sub-catchment whose land-use polygon has no usable ring loses its `_poly` mark (it gets a circle in ICM);
+    the boundary counts follow (as `read_boundaries` + `recount_boundaries` do for the geodatabase)."""
+    for r in data["subcatchments"]:
+        p = geo["polygons"].get(r["node_id"])
+        if r.get("_poly") and not (p and p["ring"]):
+            r["_poly"] = False
+    data["boundaries"] = recount_boundaries(data["boundaries"], data["subcatchments"], data["warnings"])
+
+
+def _rb(s) -> str:
+    """Text for a single-quoted Ruby string literal."""
+    return str(s).replace("\\", "\\\\").replace("'", "\\'").replace("\r", " ").replace("\n", " ")
+
+
+def _rb_path(s) -> str:
+    return _rb(str(s).replace("\\", "/"))
+
+
+def _is_file_path(s: str) -> bool:
+    return bool(re.match(r"^([A-Za-z]:|\\\\|//)", s)) or s.lower().endswith(".icmm")
+
+
+def command_line(launcher: str) -> str:
+    return f'"{ICM_EXE_PLACEHOLDER}\\ICMExchange.exe" "{launcher}"'
+
+
+def launcher_text(gpkg_path: str, data_folder: str, database: str, group: str, network: str, when: str) -> str:
+    db = _rb_path(database) if database and _is_file_path(database) else _rb(database or "")
+    return "\n".join([
+        f"# WWNet -> InfoWorks ICM import, generated by Export To ICM on {when} from "
+        + str(gpkg_path).replace("\r", " ").replace("\n", " "),
+        '# Run (Windows command prompt):  "<ICM install folder>\\ICMExchange.exe" "<this file>"',
+        "# Or in ICM: open the target network, Network > Run Ruby Script..., pick this file (UI mode: no validation "
+        "file).",
+        f"WWNET_DATA = '{_rb_path(data_folder)}'",
+        f"WWNET_DATABASE = '{db}'        # ICM database (standalone .icmm path or workgroup database). "
+        "Blank: set it here.",
+        f"WWNET_GROUP = '{_rb(group)}'      # model group (created at the database root if missing)",
+        f"WWNET_NETWORK = '{_rb(network)}'   # a NEW network each export (no stale objects)",
+        f"load File.join(WWNET_DATA, '{RUBY_LIBRARY}')", ""])
+
+
+def ruby_library_path() -> str:
+    """The generic import script shipped beside the package (<toolbox>/icm_ruby/, same layout in the bundle)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icm_ruby", RUBY_LIBRARY)
+
+
+def _fmt_total(v: float) -> str:
+    return repr(round(v, 9))
+
+
+def write_exchange(folder: str, data: dict, geo: dict, *, gpkg_path: str, srid: int, stem: str, version: str,
+                   database: str = "", group: str = "WWNet", network_name: str | None = None, now=None) -> dict:
+    """Write the exchange folder (see docs/ICM_EXCHANGE.md): hw_*.tsv for the tables with rows (stale ones removed),
+    manifest.tsv, the Ruby library and the launcher `<stem>_ICM_import.rb`. Returns the paths, row counts and
+    warnings."""
+    import datetime
+    import shutil
+    now = now or datetime.datetime.now()
+    lib = ruby_library_path()
+    if not os.path.isfile(lib):
+        raise RuntimeError(f"The ICM import script is missing from the toolbox: {lib}")
+    os.makedirs(folder, exist_ok=True)
+    tables = exchange_tables(data, geo)
+    written, counts = {}, {}
+    for table in EXCHANGE_TABLES:
+        header, rows = tables[table]
+        path = os.path.join(folder, f"{table}.tsv")
+        if not rows:
+            if os.path.isfile(path):
+                os.remove(path)
+            continue
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("\n".join("\t".join(r) for r in [header] + rows) + "\n")
+        written[table] = path
+        counts[table] = len({r[0] for r in rows}) if table == "hw_head_discharge" else len(rows)
+
+    def total(table, name):
+        idx = [c[0] for c in EXCHANGE_COLUMNS[table]].index(name)
+        return sum(float(r[idx]) for r in tables[table][1] if r[idx] != "")
+    adwf = sum(r.get("wwn_adwf_lps") or 0.0 for r in data["subcatchments"])
+    multipart = sum(1 for r in data["subcatchments"]
+                    if (geo["polygons"].get(r["node_id"]) or {}).get("ring")
+                    and geo["polygons"][r["node_id"]]["parts"] > 1)
+    network = network_name or f"{stem} {now:%Y-%m-%d %H%M}"
+    user_fields = "; ".join(f"{t}.{u}={w}" for t, pairs in ICM_USER_FIELDS.items() for u, w in pairs)
+    manifest = [("format", EXCHANGE_FORMAT), ("stem", stem), ("gpkg", gpkg_path), ("srid", srid),
+                ("exported_at", now.isoformat(timespec="seconds")), ("wwnet_version", version),
+                ("tables", ",".join(written))]
+    manifest += [(f"count_{t}", n) for t, n in counts.items()]
+    manifest += [("total_population", _fmt_total(total("hw_subcatchment", "population"))),
+                 ("total_trade_flow_m3s", _fmt_total(total("hw_subcatchment", "trade_flow"))),
+                 ("total_additional_foul_flow_m3s", _fmt_total(total("hw_subcatchment", "additional_foul_flow"))),
+                 ("total_adwf_lps", _fmt_total(adwf)), ("multipart_boundaries", multipart),
+                 ("user_fields", user_fields)]
+    man_path = os.path.join(folder, "manifest.tsv")
+    with open(man_path, "w", encoding="utf-8", newline="") as fh:
+        fh.write("key\tvalue\n" + "".join(f"{k}\t{_clean_text(v)}\n" for k, v in manifest))
+    lib_path = os.path.join(folder, RUBY_LIBRARY)
+    shutil.copyfile(lib, lib_path)
+    launcher = os.path.join(folder, f"{stem}_ICM_import.rb")
+    with open(launcher, "w", encoding="utf-8", newline="") as fh:
+        fh.write(launcher_text(gpkg_path, os.path.abspath(folder), database, group, network,
+                               f"{now:%Y-%m-%d %H:%M}"))
+    warnings = []
+    no_xy = sum(1 for r in data["nodes"] if _xy(geo["node_xy"].get(r["node_id"])) is None)
+    if no_xy:
+        warnings.append(f"{no_xy} node(s) have no location in the model: x / y left blank in the ICM Exchange table.")
+    no_line = sum(1 for r in data["conduits"] if _link_points(r, geo) is None)
+    if no_line:
+        warnings.append(f"{no_line} link(s) have no geometry and an end node without a location: no vertices in "
+                        "the ICM Exchange table.")
+    return {"folder": folder, "launcher": launcher, "library": lib_path, "manifest": man_path, "tables": written,
+            "counts": counts, "network_name": network, "command": command_line(launcher), "stem": stem,
+            "warnings": warnings}
+
+
+def exchange_notes(exchange: dict) -> list:
+    """Lines for the import notes: how to run the exchange folder."""
+    stem = exchange["stem"]
+    lines = ["ICM Exchange (no ODIC)",
+             f"  Folder: {exchange['folder']}",
+             f"  Launcher: {exchange['launcher']}  (set WWNET_DATABASE in it if it is blank)",
+             "  Command line (Windows): " + exchange["command"],
+             "  From ICM instead: open the target network, Network > Run Ruby Script..., pick the launcher (the network",
+             "  open in ICM is filled in; no validation file in that mode).",
+             "  The script builds a NEW network in the model group. In the exchange folder it writes the log "
+             f"{stem}_ICM_import_log.txt and the ICM validation messages {stem}_ICM_validation.csv.",
+             "  Field names and units are ICM's own (L/s become m3/s); the script reports any field ICM refuses.",
+             "  WWNet fields in ICM user fields:"]
+    for table, pairs in ICM_USER_FIELDS.items():
+        lines.append(f"    {table}: " + ", ".join(f"{u} = {w}" for u, w in pairs))
+    return lines
