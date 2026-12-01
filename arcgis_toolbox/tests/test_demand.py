@@ -231,7 +231,7 @@ def test_tool_parameters_update_and_execute(pyt, world):
     a, lyr, gp, _layers = world
     pyt.arcpy = a
     t = pyt.CalculateExistingDemand()
-    assert t.label == "Calculate Existing Demand" and t.category == "Data"
+    assert t.label == "Calculate Existing Demand" and t.category == "4 Loads"
     ps = t.getParameterInfo()
     p = {x.name: x for x in ps}
     assert list(p) == ["gpkg", "zones_layer", "zone_field", "rcodes_layer", "rcode_field", "split_code",

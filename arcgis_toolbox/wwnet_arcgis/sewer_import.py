@@ -123,6 +123,32 @@ def _cursor_source(arcpy, src, use_selected: bool, msgs, label: str):
         return src
 
 
+def definition_query(src) -> str:
+    """The map layer's (active) definition query; '' for a path / layer name / layer without one."""
+    try:
+        q = getattr(src, "definitionQuery", "")
+    except Exception:  # noqa: BLE001 - unsupported layer property
+        return ""
+    return q.strip() if isinstance(q, str) else ""
+
+
+def where_with_layer_query(src, cursor_src, where=None):
+    """`where` ANDed with the layer's definition query when the cursor reads the layer's data source (which,
+    unlike the layer, does not apply the query); None when there is neither."""
+    q = definition_query(src) if cursor_src is not src else ""
+    if q and where:
+        return f"({q}) AND ({where})"
+    return q or where or None
+
+
+def report_definition_queries(msgs, sources) -> None:
+    """One info line per source layer that has a definition query (it limits every read of that layer)."""
+    for label, src in sources:
+        q = definition_query(src) if src is not None else ""
+        if q:
+            msgs.info(f"{label}: the layer's definition query is applied: {q}")
+
+
 def _line_coords(shape):
     pts = []
     for i in range(shape.partCount):
@@ -180,7 +206,7 @@ def read_features(arcpy, src, roles_fields: dict, kind: str, label: str, use_sel
     """List of {source field: value, GEOM: coords} read with spatial_reference EPSG:7850."""
     cols = _columns(arcpy, src, roles_fields, label)
     cursor_src = _cursor_source(arcpy, src, use_selected, msgs, label)
-    out = _rows(arcpy, cursor_src, cols, kind)
+    out = _rows(arcpy, cursor_src, cols, kind, where_clause=where_with_layer_query(src, cursor_src))
     msgs.info(f"{label}: read {len(out)} feature(s).")
     return out
 
@@ -215,7 +241,7 @@ def read_in_extent(arcpy, src, roles_fields: dict, kind: str, label: str, ext, m
     cols = _columns(arcpy, src, roles_fields, label)
     cursor_src = _cursor_source(arcpy, src, False, msgs, label)
     try:
-        return _rows(arcpy, cursor_src, cols, kind, where_clause=where,
+        return _rows(arcpy, cursor_src, cols, kind, where_clause=where_with_layer_query(src, cursor_src, where),
                      spatial_filter=extent_polygon(arcpy, ext), spatial_relationship="INTERSECTS")
     except TypeError:
         msgs.warn(f"{label}: this ArcGIS version does not support a spatial filter on SearchCursor.")
@@ -266,7 +292,8 @@ def read_connection_points(arcpy, src, roles_fields: dict, id_field: str, ref_id
     delim = arcpy.AddFieldDelimiters(cursor_src, actual_id)
     for i in range(0, len(lits), ID_CHUNK):
         where = f"{delim} IN ({', '.join(lits[i:i + ID_CHUNK])})"
-        n_id += add(_rows(arcpy, cursor_src, cols, "point", where_clause=where))
+        n_id += add(_rows(arcpy, cursor_src, cols, "point",
+                          where_clause=where_with_layer_query(src, cursor_src, where)))
     n_ext = 0
     if ext is not None:
         got = read_in_extent(arcpy, src, roles_fields, "point", label, ext, msgs)
@@ -313,7 +340,8 @@ def add_referenced_chambers(arcpy, src, roles_fields: dict, id_field: str, ref_i
     delim = arcpy.AddFieldDelimiters(cursor_src, actual_id)
     for i in range(0, len(lits), ID_CHUNK):
         where = f"{delim} IN ({', '.join(lits[i:i + ID_CHUNK])})"
-        n_id += add(_rows(arcpy, cursor_src, cols, "point", where_clause=where))
+        n_id += add(_rows(arcpy, cursor_src, cols, "point",
+                          where_clause=where_with_layer_query(src, cursor_src, where)))
     if ext is not None and extent_too:
         got = read_in_extent(arcpy, src, roles_fields, "point", label, ext, msgs)
         if got is None:

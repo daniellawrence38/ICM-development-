@@ -259,17 +259,22 @@ def load_pyt():
 def test_pyt_tool_parameters(world):
     mod = load_pyt()
     t = mod.ImportNetworkData()
-    assert t.label == "Import Network Data" and t.category == "Data"
+    assert t.label == "Import Network Data" and t.category == "2 Import"
     tools = [x().label for x in mod.Toolbox().tools]
     assert tools.index("Import Network Data") < tools.index("Import Sewer Data") \
         < tools.index("Import Pressure Data") and len(tools) == 24
     params = t.getParameterInfo()
     names = [p.name for p in params]
     assert len(set(names)) == len(names)
-    assert names[:13] == ["ac_layer", "cp_layer", "sewer_layer", "model_gpkg", "use_selected", "ps_layer",
-                          "main_layer", "ps_use_selected", "register", "register_config", "join_dangling",
-                          "join_distance", "add_to_map"]
+    assert names[:11] == ["sewer_layer", "ac_layer", "cp_layer", "ps_layer", "main_layer", "register",
+                          "use_selected", "join_dangling", "join_distance", "model_gpkg", "add_to_map"]
+    assert "ps_use_selected" not in names                       # one selection switch for every source layer
     assert names[-1] == "out_gpkg"
+    cats = [getattr(p, "category", None) or "" for p in params[:-1]]
+    assert cats[:11] == [""] * 11                               # the main parameters are not in a category
+    groups = list(dict.fromkeys(cats[11:]))                      # categories in dialog order
+    assert groups == ["Sewer options", "Pressure options", "Pump station register", "Sewer field mapping",
+                      "Pressure field mapping"]
     by = {p.name: p for p in params}
     # same types / filters / defaults as the individual tools
     sew = {p.name: p for p in mod.ImportSewerData().getParameterInfo()}
@@ -279,14 +284,13 @@ def test_pyt_tool_parameters(world):
         assert (by[n].datatype, by[n].parameterType, by[n].value, by[n].filter.list) == \
             (sew[n].datatype, sew[n].parameterType, sew[n].value, sew[n].filter.list)
     assert by["model_gpkg"].direction == "Output" and by["model_gpkg"].filter.list == ["gpkg"]
-    for old, new in (("ps_layer", "ps_layer"), ("main_layer", "main_layer"), ("use_selected", "ps_use_selected"),
-                     ("search", "ps_search"), ("snap", "ps_snap"), ("discharge", "ps_discharge"),
+    for old, new in (("ps_layer", "ps_layer"), ("main_layer", "main_layer"), ("search", "ps_search"), ("snap", "ps_snap"), ("discharge", "ps_discharge"),
                      ("wet_well", "ps_wet_well"), ("include_n", "ps_include_n")):
         assert (by[new].datatype, by[new].value, by[new].filter.list) == \
             (pres[old].datatype, pres[old].value, pres[old].filter.list)
     assert (by["ps_search"].value, by["ps_snap"].value, by["ps_discharge"].value, by["ps_wet_well"].value) == \
         (30.0, 1.0, 1.0, 1.0)
-    assert by["ps_use_selected"].value is True and by["ps_include_n"].value is False
+    assert by["use_selected"].value is True and by["ps_include_n"].value is False
     assert by["ps_layer"].parameterType == by["main_layer"].parameterType == "Optional"
     assert by["ps_layer"].filter.list == ["Point"] and by["main_layer"].filter.list == ["Polyline"]
     assert by["register"].parameterType == "Optional" and by["register"].filter.list == ["xlsx", "xlsm"]
@@ -298,7 +302,8 @@ def test_pyt_tool_parameters(world):
     assert by["pf_diameter"].parameterDependencies == ["main_layer"]
     assert by["pf_ps_id"].parameterDependencies == ["ps_layer"] and by["f_diameter"].parameterDependencies == \
         ["sewer_layer"]
-    assert by["pf_ps_id"].parameterType == "Required"
+    # optional in the dialog (pressure layers are optional); check() makes it required with a pump station layer
+    assert by["pf_ps_id"].parameterType == "Optional" and by["f_pipe_id"].parameterType == "Required"
 
 
 def test_pyt_tool_execute(world):
@@ -320,3 +325,76 @@ def test_pyt_tool_execute(world):
     assert headers(a)[:4] == ["== 1/4 Sewers ==", "== 2/4 Pressure ==", "== 3/4 Join dangling ends ==",
                               "== 4/4 Pump station register =="]
     assert q(out, "select count(*) from wwn_pump_stations") == [(1,)]
+
+
+def test_pyt_dialog_checks_and_enabling(world):
+    """Dialog: pressure layers optional (no required pressure field), both-or-neither and the pump station ID
+    field checked, options greyed out when they do not apply, warnings on the one selection switch."""
+    a, lyr, _out = world
+    mod = load_pyt()
+    mod.arcpy = a
+    t = mod.ImportNetworkData()
+    params = t.getParameterInfo()
+    by = {p.name: p for p in params}
+
+    def validate():
+        for p in params:
+            p.clearMessage()
+        t.updateParameters(params)
+        t.updateMessages(params)
+        for p in params:
+            p.hasBeenValidated = True
+
+    def put(**values):                                  # like the user changing parameters in the dialog
+        for k, v in values.items():
+            by[k].value, by[k].hasBeenValidated = v, False
+
+    put(ac_layer=lyr["ac"], sewer_layer=lyr["sew"])
+    validate()
+    assert not [p.name for p in params if p.message_level == "error"]          # runs without pressure layers
+    assert by["pf_ps_id"].value is None and by["pf_ps_id"].parameterType == "Optional"
+    assert by["ps_search"].enabled is False and by["ps_include_n"].enabled is False
+    assert by["register_config"].enabled is False and by["join_distance"].enabled is True
+    assert by["load_cps"].enabled is False and by["cp_radius"].enabled is False   # no connection point layer
+    assert by["use_selected"].message_level == "warning" and "WHOLE layer" in by["use_selected"].message
+
+    put(ps_layer=lyr["ps"])                                                    # pump stations without mains
+    validate()
+    assert by["main_layer"].message_level == "error" and by["ps_search"].enabled is True
+    assert by["pf_ps_id"].value == "SAP_ID" and by["pf_ps_id"].message is None  # filled from the layer
+    put(main_layer=lyr["main"])
+    validate()
+    put(pf_ps_id=None)
+    validate()
+    assert by["main_layer"].message is None and by["pf_ps_id"].message_level == "error"
+
+    put(sewer_layer=fa.make_layer("sew", "C:/d/sew", selection=[1, 2]))
+    validate()
+    assert by["use_selected"].message is None                                  # selection used: nothing to say
+    put(use_selected=False)
+    validate()
+    assert by["use_selected"].message_level == "warning" and "2 gravity sewer(s) are selected" in \
+        by["use_selected"].message
+
+    put(join_dangling=False, register="C:/r/register.xlsx", cp_layer=lyr["ac"], load_cps=False)
+    validate()
+    assert by["join_distance"].enabled is False and by["register_config"].enabled is True
+    assert by["load_cps"].enabled is True and by["cp_radius"].enabled is False
+
+
+def test_pyt_one_selection_switch_reaches_the_pressure_step(world):
+    """Unticked: the pump station layer's selection is ignored too (it used to have its own switch, always on)."""
+    a, lyr, out = world
+    mod = load_pyt()
+    mod.arcpy = a
+    t = mod.ImportNetworkData()
+    params = t.getParameterInfo()
+    by = {p.name: p for p in params}
+    by["ac_layer"].value, by["sewer_layer"].value = lyr["ac"], lyr["sew"]
+    by["ps_layer"].value = fa.make_layer("ps", "C:/d/ps", selection=[99])     # selects nothing that exists
+    by["main_layer"].value = lyr["main"]
+    t.updateParameters(params)
+    by["f_diameter"].value, by["model_gpkg"].value = "HEIGHT", out
+    by["use_selected"].value = False
+    t.execute(params, None)
+    assert q(out, "select ps_id from wwn_pump_stations") == [("PS1",)]

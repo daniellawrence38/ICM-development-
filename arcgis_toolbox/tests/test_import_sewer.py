@@ -162,6 +162,40 @@ def test_selected_only_and_unselected(world, tmp_path):
     assert res["report"].counts["conduits"] == 2
 
 
+def test_definition_query_honoured_with_and_without_selection(world, tmp_path):
+    """A layer's definition query limits the read whether the tool reads the layer (use selected) or its data
+    source (use selected off, extent / id reads), and is reported once."""
+    a, lyr, _ = world
+    lyr["sew"] = fa.make_layer("sew", "C:/d/sew", definition_query="ID = '22030223'")
+    res = run(a, lyr, tmp_path, use_selected=True)              # nothing selected: the layer's features
+    assert [c["conduit_id"] for c in res["model"]["conduits"]] == ["22030223"]
+    assert any("Gravity sewers: the layer's definition query is applied: ID = '22030223'" in t for _, t in a.log)
+    a.env.overwriteOutput = True
+    res = run(a, lyr, tmp_path, use_selected=False)             # data source read: the query is still applied
+    assert [c["conduit_id"] for c in res["model"]["conduits"]] == ["22030223"]
+    assert any(e["where"] == "(ID = '22030223')" or e["where"] == "ID = '22030223'" for e in a.cursor_log)
+
+
+def test_definition_query_on_chambers_applies_to_context_reads(world, tmp_path):
+    a, lyr, _ = world
+    lyr["sew"] = fa.make_layer("sew", "C:/d/sew", selection=[2])             # A3 -> A4
+    lyr["ac"] = fa.make_layer("ac", "C:/d/ac", definition_query="PACID = 'A3'")
+    a.cursor_log.clear()
+    res = run(a, lyr, tmp_path, use_selected=True)
+    assert "A3" in {n["node_id"] for n in res["model"]["nodes"]}
+    ac_reads = [e for e in a.cursor_log if e["source"] == "C:/d/ac"]
+    assert ac_reads and all("PACID = 'A3'" in (e["where"] or "") for e in ac_reads)
+
+
+def test_where_with_layer_query():
+    lyr = fa.make_layer("x", "C:/d/x", definition_query=" STATUS = 'A' ")
+    assert sewer_import.where_with_layer_query(lyr, lyr, "ID IN (1)") == "ID IN (1)"    # the layer applies it
+    assert sewer_import.where_with_layer_query(lyr, "C:/d/x") == "STATUS = 'A'"
+    assert sewer_import.where_with_layer_query(lyr, "C:/d/x", "ID IN (1)") == "(STATUS = 'A') AND (ID IN (1))"
+    assert sewer_import.where_with_layer_query("Sewers", "C:/d/x", None) is None        # a name: no query known
+    assert sewer_import.definition_query(NS(definitionQuery=None)) == ""
+
+
 def test_missing_source_field_is_clear_error(world, tmp_path):
     a, lyr, _ = world
     with pytest.raises(RuntimeError, match="field 'DIAMETER' .* does not exist"):
@@ -222,16 +256,17 @@ def test_pyt_tool_parameters_and_execute(world, tmp_path):
     a, lyr, layers = world
     mod = load_pyt()
     t = mod.ImportSewerData()
-    assert t.label == "Import Sewer Data" and t.category == "Data"
+    assert t.label == "Import Sewer Data" and t.category == "2 Import\\Single steps"
     params = t.getParameterInfo()
     names = [p.name for p in params]
-    assert names[:12] == ["ac_layer", "cp_layer", "sewer_layer", "out_gpkg", "use_selected", "add_to_map",
+    assert names[:12] == ["sewer_layer", "ac_layer", "cp_layer", "use_selected", "out_gpkg", "add_to_map",
                           "load_cps", "cp_radius", "snap", "grade_source", "tee_join", "import_is"]
     assert names[12:] == ["f_" + r for r, *_ in sewer_import.FIELD_ROLES]
     byn = {p.name: p for p in params}
     assert byn["snap"].value == 0.5 and byn["grade_source"].value == "levels"
-    assert byn["use_selected"].value is False and byn["add_to_map"].value is True
-    assert byn["import_is"].value is False and byn["import_is"].category == "Options"
+    assert byn["use_selected"].value is True and byn["add_to_map"].value is True        # selection on by default
+    assert byn["import_is"].value is False and byn["import_is"].category == "Sewer options"
+    assert byn["f_pipe_id"].category == "Sewer field mapping"
     assert byn["cp_layer"].parameterType == "Optional" and byn["f_pipe_id"].parameterType == "Required"
     assert byn["f_diameter"].parameterDependencies == ["sewer_layer"]
     assert byn["f_ac_id"].parameterDependencies == ["ac_layer"]
@@ -587,7 +622,7 @@ def test_pyt_import_params_pass_cp_options(world, tmp_path):
     params = t.getParameterInfo()
     byn = {p.name: p for p in params}
     assert byn["load_cps"].value is True and byn["cp_radius"].value == 10.0
-    assert byn["tee_join"].value == 0.5 and byn["tee_join"].category == "Options"
+    assert byn["tee_join"].value == 0.5 and byn["tee_join"].category == "Sewer options"
     byn["ac_layer"].value, byn["cp_layer"].value, byn["sewer_layer"].value = lyr["ac"], lyr["cp"], lyr["sew"]
     byn["f_diameter"].value = "HEIGHT"
     byn["f_ac_id"].value, byn["f_pipe_id"].value, byn["f_cp_id"].value = "PACID", "ID", "ID"
@@ -615,3 +650,39 @@ def test_import_is_sewers_flag_reaches_the_importer(world, tmp_path, monkeypatch
     src = open(os.path.join(os.path.dirname(__file__), "..", "WWNet.pyt"), encoding="utf-8").read()
     assert src.count('import_is_sewers=p.flag("import_is")') == 2       # Import Sewer Data + Import Network Data
 
+
+
+def test_pyt_dialog_selection_warning_and_cp_options(world):
+    a, lyr, layers = world
+    mod = load_pyt()
+    mod.arcpy = a
+    t = mod.ImportSewerData()
+    params = t.getParameterInfo()
+    byn = {p.name: p for p in params}
+    byn["ac_layer"].value, byn["sewer_layer"].value = lyr["ac"], lyr["sew"]
+    t.updateParameters(params)
+    t.updateMessages(params)
+    assert byn["use_selected"].message_level == "warning" and "WHOLE layer" in byn["use_selected"].message
+    assert byn["load_cps"].enabled is False and byn["cp_radius"].enabled is False
+    byn["use_selected"].clearMessage()
+    byn["sewer_layer"].value = fa.make_layer("sew", "C:/d/sew", selection=[2])
+    byn["cp_layer"].value = lyr["cp"]
+    t.updateParameters(params)
+    t.updateMessages(params)
+    assert byn["use_selected"].message is None
+    assert byn["load_cps"].enabled is True and byn["cp_radius"].enabled is True
+
+
+def test_pyt_layer_name_resolves_to_the_map_layer(world):
+    """A layer given by name (Python window / ModelBuilder text) is the map layer, so its selection and
+    definition query apply; a path stays a path."""
+    a, lyr, layers = world
+    mod = load_pyt()
+    mod.arcpy = a
+    named = fa.make_layer("Gravity sewers", "C:/d/sew", selection=[2], definition_query="ID = '22030223'")
+    layers.append(named)
+    p = fa.FakeParameter(name="sewer_layer")
+    p.value = "Gravity sewers"
+    assert mod._source(p) is named and mod._selection_count(p) == 1
+    p.value = "C:/d/sew"
+    assert mod._source(p) == "C:/d/sew" and mod._selection_count(p) is None

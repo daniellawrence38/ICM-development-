@@ -107,15 +107,16 @@ def read_polygons(arcpy, layer, field_name: str, label: str, ext, use_selected: 
         msgs.info(f"{label}: read {len(rows)} selected polygon(s).")
         return rows
     src = si._cursor_source(arcpy, layer, False, msgs, label)
+    where = si.where_with_layer_query(layer, src)          # the data source does not apply the layer's query
     if ext is not None:
         try:
-            rows = _read(arcpy, src, actual, spatial_filter=si.extent_polygon(arcpy, ext),
+            rows = _read(arcpy, src, actual, where_clause=where, spatial_filter=si.extent_polygon(arcpy, ext),
                          spatial_relationship="INTERSECTS")
             msgs.info(f"{label}: read {len(rows)} polygon(s) intersecting the model area (spatial filter).")
             return rows
         except TypeError:
             msgs.warn(f"{label}: this ArcGIS version cannot filter by location; reading ALL polygons (slow).")
-    rows = _read(arcpy, src, actual)
+    rows = _read(arcpy, src, actual, where_clause=where)
     msgs.info(f"{label}: read {len(rows)} polygon(s).")
     return rows
 

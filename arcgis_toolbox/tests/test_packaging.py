@@ -76,7 +76,8 @@ def test_no_cli_or_python_engine_copies_shipped(tmp_path):
 
 
 UPDATE_MUST = (
-    "WWNet.pyt", "README.md", "wwnet_arcgis/tools_impl.py", "wwnet_arcgis/sewer_import.py",
+    "WWNet.pyt", "WWNet.ImportSewerData.pyt.xml", "README.md", "wwnet_arcgis/tools_impl.py",
+    "wwnet_arcgis/sewer_import.py",
     "wwnet_shared/__init__.py", "wwnet_shared/core/schema.py", "wwnet_shared/core/summary.py",
     "templates/schema.sql", "rulesets/ds50_v2r4.toml", "templates/demo/pump_register_demo.xlsx", "templates/demo/pump_register_demo.toml",
     "wwnet_arcgis/pump_register.py", "wwnet_arcgis/xlsx.py", "templates/import/watercorp_pump_register.toml",

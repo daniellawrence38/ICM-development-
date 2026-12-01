@@ -93,7 +93,7 @@ def test_pyt_tool_parameters_and_execute(fake_arcpy, model):
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("wwnet_pyt_jd", loader))
     loader.exec_module(mod)
     t = mod.JoinDanglingEnds()
-    assert t.label == "Join Dangling Sewer Ends" and t.category == "Model"
+    assert t.label == "Join Dangling Sewer Ends" and t.category == "3 Edit"
     params = t.getParameterInfo()
     p = {x.name: x for x in params}
     assert list(p) == ["gpkg", "max_distance", "preview", "out_gpkg"]
