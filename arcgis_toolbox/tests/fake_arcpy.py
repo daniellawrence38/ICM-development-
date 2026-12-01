@@ -51,15 +51,67 @@ def gpkg_shape(blob: bytes):
     if gtype == 1:
         x, y = struct.unpack(bo + "dd", wkb[5:21])
         return FakePointGeometry(NS(X=x, Y=y))
+    if gtype in (3, 6):
+        return gpkg_polygon(wkb)
     assert gtype == 2, f"fake arcpy: geometry type {gtype} not supported"
     n = struct.unpack(bo + "I", wkb[5:9])[0]
     pts = [NS(X=x, Y=y) for x, y in (struct.unpack(bo + "dd", wkb[9 + 16 * i:25 + 16 * i]) for i in range(n))]
     return FakePolyline(pts)
 
 
+def _read_rings(wkb, off, bo):
+    nr = struct.unpack(bo + "I", wkb[off:off + 4])[0]
+    off += 4
+    rings = []
+    for _ in range(nr):
+        n = struct.unpack(bo + "I", wkb[off:off + 4])[0]
+        off += 4
+        rings.append([struct.unpack(bo + "dd", wkb[off + 16 * i:off + 16 * i + 16]) for i in range(n)])
+        off += 16 * n
+    return rings, off
+
+
+def gpkg_polygon(wkb):
+    """WKB POLYGON / MULTIPOLYGON -> FakeMultiPolygon (polygons = [[exterior, hole, ...], ...])."""
+    bo = "<" if wkb[0] == 1 else ">"
+    gtype = struct.unpack(bo + "I", wkb[1:5])[0]
+    if gtype == 3:
+        return FakeMultiPolygon([_read_rings(wkb, 5, bo)[0]])
+    n = struct.unpack(bo + "I", wkb[5:9])[0]
+    off, polys = 9, []
+    for _ in range(n):
+        bo2 = "<" if wkb[off] == 1 else ">"
+        assert struct.unpack(bo2 + "I", wkb[off + 1:off + 5])[0] == 3
+        rings, off = _read_rings(wkb, off + 5, bo2)
+        polys.append(rings)
+    return FakeMultiPolygon(polys)
+
+
+def _ring_area(r):
+    return abs(_signed(r))
+
+
+class FakeMultiPolygon:
+    """arcpy.Polygon as a cursor returns it for a GeoPackage MULTIPOLYGON (partCount = polygons)."""
+    geom_kind = "POLYGON"
+
+    def __init__(self, polys):
+        self.polys = [[list(r) for r in p] for p in polys]
+        self.partCount = len(self.polys)
+        self.isEmpty = not self.polys
+        self.area = sum(_ring_area(p[0]) - sum(_ring_area(h) for h in p[1:]) for p in self.polys)
+        ext = max(self.polys, key=lambda p: _ring_area(p[0]))[0] if self.polys else [(0.0, 0.0)]
+        pts = ext[:-1] if len(ext) > 1 else ext
+        self.labelPoint = NS(X=sum(p[0] for p in pts) / len(pts), Y=sum(p[1] for p in pts) / len(pts))
+
+    def moved(self, dx, dy):
+        return FakeMultiPolygon([[[(x + dx, y + dy) for x, y in r] for r in p] for p in self.polys])
+
+
 class _Cursor:
-    def __init__(self, arcpy, ds, fields, where_clause=None, writable=False):
+    def __init__(self, arcpy, ds, fields, where_clause=None, writable=False, spatial_reference=None):
         self.arcpy, self.writable = arcpy, writable
+        self.sr = spatial_reference
         self.path, self.table = split(ds)
         self.fields = list(fields)
         self.con = sqlite3.connect(self.path)
@@ -81,7 +133,11 @@ class _Cursor:
             elif f == "SHAPE@XY":
                 out.append((None, None) if v is None else gpkg_point_xy(v))
             elif f == "SHAPE@":
-                out.append(gpkg_shape(v))
+                g = gpkg_shape(v)
+                shift = self.arcpy.project_shift.get(getattr(self.sr, "factoryCode", None))
+                if shift and isinstance(g, FakeMultiPolygon):     # the cursor projects to spatial_reference
+                    g = g.moved(*shift)
+                out.append(g)
             else:
                 out.append(v)
         return out
@@ -169,6 +225,8 @@ def _is_polygon(g):
 class FakePointGeometry:
     """arcpy.PointGeometry stand-in (strict: needs a Point with X / Y)."""
 
+    geom_kind = "POINT"
+
     def __init__(self, pt, spatial_reference=None):
         assert hasattr(pt, "X") and hasattr(pt, "Y"), "fake arcpy: PointGeometry needs an arcpy.Point"
         self.firstPoint, self.spatialReference = pt, spatial_reference
@@ -176,6 +234,7 @@ class FakePointGeometry:
 
 class FakePolyline:
     """arcpy.Polyline stand-in (strict: an Array of 2+ Points)."""
+    geom_kind = "POLYLINE"
 
     def __init__(self, arr, spatial_reference=None):
         pts = list(arr)
@@ -217,10 +276,17 @@ def _in_bbox(g, x0, y0, x1, y1):
 
 
 class FakePolygon:
+    """arcpy.Polygon(Array of Points, sr) stand-in (strict: 3+ Points; the ring closes itself, as in Pro)."""
+    geom_kind = "POLYGON"
+
     def __init__(self, pts, sr=None):
         self.pts, self.spatialReference = list(pts), sr
+        assert len(self.pts) >= 3 and all(hasattr(p, "X") for p in self.pts), "fake arcpy: Polygon needs 3+ Points"
         xs, ys = [p.X for p in self.pts], [p.Y for p in self.pts]
         self.bbox = (min(xs), min(ys), max(xs), max(ys))
+        ring = [(p.X, p.Y) for p in self.pts]
+        self.partCount, self.isEmpty, self.area = 1, False, _ring_area(ring)
+        self.labelPoint = NS(X=sum(xs) / len(xs), Y=sum(ys) / len(ys))
 
 
 class FakeEditor:
@@ -298,6 +364,7 @@ def make_fake(layers=None, map_name="Map"):
     a.PointGeometry = FakePointGeometry
     a.Polyline = FakePolyline
 
+    a.project_shift = {}   # output SR code -> (dx, dy): what a cursor's spatial_reference= does to polygons
     a.sources = {}   # data source path -> {"fields": [(name, type)], "rows": [dict], "sr": NS(...)}
     a.env = NS(overwriteOutput=False, geographicTransformations=None)
 
@@ -364,6 +431,12 @@ def make_fake(layers=None, map_name="Map"):
                     if isinstance(v, str) and f in lengths and len(v) > lengths[f]:
                         raise RuntimeError(f"The row contains a bad value. [Field length exceeded. Field: {f}. "
                                            f"Value: {v[:60]}]")
+                want = a.memory[self.path].get("geom")
+                for f, v in zip(self.fields, row):     # like Pro: the geometry must match the feature class
+                    kind = getattr(v, "geom_kind", None)
+                    if f == "SHAPE@" and v is not None and want and kind != want:
+                        raise RuntimeError(f"The row contains a bad value. [{kind or type(v).__name__} geometry "
+                                           f"in a {want} feature class]")
                 a.memory[self.path]["rows"].append(dict(zip(self.fields, row)))
             else:
                 a.inserted.append(row)
@@ -406,7 +479,7 @@ def make_fake(layers=None, map_name="Map"):
             return _SrcCursor(rows, f)
         if ds in a.memory:
             return _MemCursor(a.memory[ds]["rows"], f)
-        return _Cursor(a, ds, f, where_clause)
+        return _Cursor(a, ds, f, where_clause, spatial_reference=spatial_reference)
 
     a.da = NS(SearchCursor=search,
               UpdateCursor=lambda ds, f, where_clause=None: _Cursor(a, ds, f, where_clause, True),

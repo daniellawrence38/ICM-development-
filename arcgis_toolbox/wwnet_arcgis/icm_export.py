@@ -209,6 +209,8 @@ def build(gpkg_path: str, gravity_only: bool = False) -> dict:
             if "wwn_subcatchments" in tables else []
         loads = _rows(con, "SELECT load_id, node_id, connections, adwf_lps, profile_id FROM wwn_node_loads "
                            "ORDER BY load_id") if "wwn_node_loads" in tables else []
+        polys = _rows(con, "SELECT node_id, parts, label_x, label_y FROM wwn_land_use_catchments ORDER BY node_id") \
+            if LAND_USE_CATCHMENTS in tables else None
         meta = dict(con.execute("SELECT key, value FROM wwn_meta").fetchall()) if "wwn_meta" in tables else {}
         stations = _rows(con, "SELECT ps_id, wet_well_node_id, discharge_node_id, rising_main_id, pump_rate_lps, "
                               "wet_well_area_m2, start_level, stop_level, status, notes FROM wwn_pump_stations "
@@ -428,6 +430,7 @@ def build(gpkg_path: str, gravity_only: bool = False) -> dict:
                         "tee / main outside the selection). NOT made outfalls (their flow would leave the network): ICM will "
                         "report them as not connected to an outfall until the join is fixed: " + _ids(dangling))
     sc = subcatchments(subs, loads, meta, {n["node_id"] for n in out_nodes}, warnings)
+    boundaries = mark_boundaries(sc["rows"], polys, warnings)
     conn = connectivity(out_nodes + pres["nodes"], out_links + pres["conduits"] + pres["pumps"], node_xy, lines,
                         {c["conduit_id"]: (c["us_node_id"], c["ds_node_id"]) for c in conduits},
                         ps_unmatched=ps_unmatched)
@@ -439,8 +442,8 @@ def build(gpkg_path: str, gravity_only: bool = False) -> dict:
               "subcatchments": len(sc["rows"])}
     return {"nodes": out_nodes + pres["nodes"], "conduits": out_links + pres["conduits"], "pumps": pres["pumps"],
             "head_discharge": pres["head_discharge"], "warnings": warnings, "skipped": skipped, "counts": counts,
-            "subcatchments": sc["rows"], "loading": sc["summary"], "connectivity": conn,
-            "gravity_only": gravity_only}
+            "subcatchments": sc["rows"], "loading": sc["summary"], "boundaries": boundaries,
+            "connectivity": conn, "gravity_only": gravity_only}
 
 
 class _SewerGrid:
@@ -908,6 +911,45 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
     return {"rows": rows, "summary": summary}
 
 
+LAND_USE_CATCHMENTS = "wwn_land_use_catchments"
+
+
+def mark_boundaries(rows: list, polys: list | None, warnings: list) -> dict:
+    """Mark the sub-catchment rows whose node has a land-use polygon (`_poly` True, `_label` = (x, y) in the model
+    CRS) in the Calculate Existing Demand table wwn_land_use_catchments (`polys` = its rows, None when the table is
+    absent). total_area stays the load area. Returns {'table', 'polygons', 'circles', 'multipart', 'stale'}."""
+    by_node = {}
+    for p in polys or []:
+        by_node[str(p["node_id"])] = p
+    seen, multi = set(), 0
+    for r in rows:
+        p = by_node.get(r["node_id"])
+        r["_poly"] = p is not None
+        r["_label"] = _xy((p["label_x"], p["label_y"])) if p is not None else None
+        if p is not None:
+            seen.add(r["node_id"])
+            multi += (p.get("parts") or 1) > 1
+    stale = sorted(set(by_node) - seen)
+    out = {"table": polys is not None, "polygons": len(seen), "circles": len(rows) - len(seen), "multipart": multi,
+           "stale": len(stale)}
+    if stale:
+        warnings.append(f"{len(stale)} land-use polygon(s) belong to a node with no exported sub-catchment (ignored; "
+                        "re-run Calculate Existing Demand if the model changed): " + _ids(stale))
+    if multi:
+        warnings.append(f"{multi} sub-catchment boundary polygon(s) have more than one part: check that ICM accepts "
+                        "multi-part boundaries; if it does not, tell WWNet.")
+    return out
+
+
+def boundaries_message(b: dict) -> str:
+    """The one-line summary of what geometry the ICM_Subcatchments polygons have."""
+    text = (f"Sub-catchment boundaries: {b['polygons']:,} land-use polygons, {b['circles']:,} circles of "
+            f"total_area (no polygon), {b['multipart']:,} multi-part")
+    if not b["table"]:
+        text += " (no land-use polygons in the model yet: run Calculate Existing Demand)"
+    return text
+
+
 def _pressure(out_nodes: list, stations: list, mains: list, pumps: list, next_suffix, warnings: list,
               short: list | None = None) -> dict:
     """Pump delivery nodes, rising-main conduits, pumps and head-discharge rows (see the module docstring).
@@ -1261,8 +1303,12 @@ def notes_text(gpkg_path: str, out_sr_label: str, gdb: str, nodes_csv: str, cond
         pc = lo.get("per_capita_lpd", 180)
         lines += [
             "Sub-catchment table (import after nodes; ODIC object type Subcatchment): dry weather (foul) loads",
-            "  One sub-catchment per loaded node; subcatchment_id = node_id = the node it drains to. Point geometry",
-            "  at the node and x / y: ICM draws a circle of total_area for a sub-catchment without a boundary.",
+            "  One sub-catchment per loaded node; subcatchment_id = node_id = the node it drains to. ICM_Subcatchments is",
+            "  a POLYGON feature class: the node's land-use polygon from Calculate Existing Demand (visual only: the",
+            "  boundary includes road gaps; total_area is the loaded area, and contributing_area 0 means the polygon",
+            "  generates no runoff), else a circle of total_area on the node (what ICM draws itself). x / y = the",
+            "  polygon's label point (circle: the node). In ODIC import from the polygon feature class so ICM takes the",
+            "  boundary; if ICM rejects multi-part polygons, report it to WWNet.",
             "  system_type = foul | total_area -> Total area (ha; area loaded, 0.01 ha for nodes with node loads only)",
             "  contributing_area = 0 (no rainfall runoff from these sub-catchments) | connectivity = 100 (%)",
             f"  population -> Population, with wastewater_profile = {WASTEWATER_PROFILE}: residential (DS 50 persons/ha"
@@ -1357,19 +1403,75 @@ def node_geometry_fn(arcpy, sr, geo: dict):
     return fn
 
 
-def subcatchment_geometry_fn(arcpy, sr, node_xy: dict):
-    """write_gdb `extra_geom` callback: a sub-catchment's point is its node (as written to ICM_Nodes)."""
+CIRCLE_VERTICES = 36
+
+
+def circle_polygon(arcpy, xy, area_ha: float, sr):
+    """The dummy circle ICM draws for a sub-catchment without a boundary: area_ha hectares, centred on xy."""
+    r = math.sqrt(max(area_ha, 1e-6) * 1e4 / math.pi)
+    pts = [arcpy.Point(xy[0] + r * math.cos(2 * math.pi * i / CIRCLE_VERTICES),
+                       xy[1] + r * math.sin(2 * math.pi * i / CIRCLE_VERTICES)) for i in range(CIRCLE_VERTICES)]
+    return arcpy.Polygon(arcpy.Array(pts), sr)
+
+
+def read_boundaries(arcpy, gpkg_path: str, rows: list, sr, gpkg) -> tuple:
+    """({node_id: polygon projected to `sr`}, {node_id: label point (x, y) in `sr`}) for the rows marked `_poly`.
+    A marked row whose polygon is NULL / empty loses the mark (it gets a circle)."""
+    want = {r["node_id"] for r in rows if r.get("_poly")}
+    shapes, labels = {}, {}
+    if want:
+        with arcpy.da.SearchCursor(gpkg.table_path(gpkg_path, LAND_USE_CATCHMENTS), ["node_id", "SHAPE@"],
+                                   spatial_reference=sr) as cur:
+            for nid, shp in cur:
+                if nid in want and shp is not None and not getattr(shp, "isEmpty", False):
+                    shapes[nid] = shp
+    code = getattr(sr, "factoryCode", None)
+    for r in rows:
+        if not r.get("_poly"):
+            continue
+        shp = shapes.get(r["node_id"])
+        if shp is None:
+            r["_poly"], r["_label"] = False, None
+            continue
+        lp = getattr(shp, "labelPoint", None)
+        p = _xy((getattr(lp, "X", None), getattr(lp, "Y", None))) if lp is not None else None
+        if p is None and code == 7850:
+            p = r.get("_label")
+        if p is not None:
+            labels[r["node_id"]] = p
+    return shapes, labels
+
+
+def recount_boundaries(b: dict, rows: list, warnings: list) -> dict:
+    """Update the boundary counts after `read_boundaries` dropped rows whose polygon had no geometry."""
+    polygons = sum(1 for r in rows if r.get("_poly"))
+    lost = b["polygons"] - polygons
+    if lost:
+        warnings.append(f"{lost} land-use polygon(s) have no geometry: those sub-catchments get a circle.")
+    return {**b, "polygons": polygons, "circles": len(rows) - polygons}
+
+
+def subcatchment_geometry_fn(arcpy, sr, node_xy: dict, shapes: dict | None = None):
+    """write_gdb `extra_geom` callback: the node's land-use polygon, else a circle of total_area on the node."""
+    shapes = shapes or {}
+
     def fn(row, _seen):
+        g = shapes.get(row["node_id"]) if row.get("_poly") else None
+        if g is not None:
+            return g
         p = _xy(node_xy.get(row.get("_geom")))
-        return point_geometry(arcpy, p, sr) if p is not None else None
+        return circle_polygon(arcpy, p, row.get("total_area") or NOMINAL_AREA_HA, sr) if p is not None else None
     return fn
 
 
-def set_subcatchment_xy(rows: list, node_xy: dict) -> int:
-    """x / y of each sub-catchment = its node (output coordinates); returns how many have no node location."""
+def set_subcatchment_xy(rows: list, node_xy: dict, labels: dict | None = None) -> int:
+    """x / y of each sub-catchment = its polygon's label point, else its node (output coordinates); returns how
+    many have no location."""
     n = 0
+    labels = labels or {}
     for r in rows:
-        p = _xy(node_xy.get(r["node_id"]))
+        p = _xy(labels.get(r["node_id"])) if r.get("_poly") else None
+        p = p or _xy(node_xy.get(r["node_id"]))
         r["x"], r["y"] = (round(p[0], 3), round(p[1], 3)) if p is not None else (None, None)
         n += p is None
     return n

@@ -1,5 +1,6 @@
 """Export To ICM: foul sub-catchments, one per loaded node (land-use LU-* rows, other sub-catchments, node loads)."""
 import csv
+import math
 import os
 import sqlite3
 
@@ -41,10 +42,10 @@ def test_land_use_loading_reaches_icm_with_the_engine_flow(td_world, tmp_path):
     res = [x for x in rows if x["wwn_residential_ha"]]
     assert res and all(x["population"] > 0 and x["wastewater_profile"] == 1 for x in res)
     assert all(x["contributing_area"] == 0 and x["connectivity"] == 100 and x["system_type"] == "foul" for x in rows)
-    # geodatabase point table at the nodes, CSV with x / y = the node location
+    # geodatabase polygon table (circles here: no land-use polygon table), CSV with x / y = the node location
     gdb = r["gdb"]
     fc = a.memory[os.path.join(gdb, "ICM_Subcatchments")]
-    assert fc["geom"] == "POINT" and [f for f, _ in fc["fields"]] == [f for f, _ in icm_export.SUBCATCHMENT_FIELDS]
+    assert fc["geom"] == "POLYGON" and [f for f, _ in fc["fields"]] == [f for f, _ in icm_export.SUBCATCHMENT_FIELDS]
     assert len(fc["rows"]) == len(rows) and all(row["SHAPE@"] is not None for row in fc["rows"])
     with open(r["nodes_csv"], newline="") as fh:
         node_xy = {n["node_id"]: (float(n["x"]), float(n["y"])) for n in csv.DictReader(fh)}
@@ -155,3 +156,156 @@ def test_every_object_has_the_same_system_type(fake_arcpy, demo_gpkg, tmp_path):
     with open(r["nodes_csv"], newline="") as fh:
         assert {n["system_type"] for n in csv.DictReader(fh)} == {"foul"}
     assert "system_type = foul on every node" in open(r["notes"], encoding="utf-8").read()
+
+
+# ------------------------------------------------------------------ sub-catchment boundaries (polygons)
+DDL = ("CREATE TABLE wwn_land_use_catchments (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON, "
+       "node_id TEXT NOT NULL UNIQUE, area_ha REAL, loaded_ha REAL, adwf_lps REAL, parts INTEGER, label_x REAL, "
+       "label_y REAL, run_at TEXT)")
+
+
+def square(cx, cy, half):
+    return [(cx - half, cy - half), (cx - half, cy + half), (cx + half, cy + half), (cx + half, cy - half),
+            (cx - half, cy - half)]
+
+
+def add_polygons(gp, nodes, extra=(), parts=None, null=()):
+    """Create wwn_land_use_catchments (as Calculate Existing Demand will) with a square 20 m around each node
+    (two squares for nodes in `parts`); `extra` = node ids with no sub-catchment."""
+    from wwnet_arcgis import shared
+    blob = shared.core("demand").multipolygon_blob
+    parts = parts or ()
+    con = sqlite3.connect(gp)
+    con.execute(DDL)
+    con.execute("INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) "
+                "VALUES ('wwn_land_use_catchments', 'features', 'wwn_land_use_catchments', 7850)")
+    con.execute("INSERT INTO gpkg_geometry_columns VALUES ('wwn_land_use_catchments', 'geom', 'MULTIPOLYGON', "
+                "7850, 0, 0)")
+    pts = {}
+    for nid, g in con.execute("SELECT node_id, geom FROM wwn_nodes"):
+        pts[nid] = fa.gpkg_point_xy(g)
+    for nid in list(nodes) + list(extra):
+        x, y = pts[nid]
+        polys = [[square(x, y, 10.0)]] + ([[square(x + 50, y, 5.0)]] if nid in parts else [])
+        con.execute("INSERT INTO wwn_land_use_catchments (geom, node_id, area_ha, loaded_ha, adwf_lps, parts, "
+                    "label_x, label_y, run_at) VALUES (?,?,?,?,?,?,?,?,'t')",
+                    (None if nid in null else blob(polys), nid, 0.04, 0.03, 0.1, len(polys), x + 1.0, y + 2.0))
+    con.commit()
+    con.close()
+    return pts
+
+
+def circle_area(pts):
+    return 0.5 * abs(sum(a.X * b.Y - b.X * a.Y for a, b in zip(pts, pts[1:] + pts[:1])))
+
+
+def strip(rows):
+    return [{k: v for k, v in r.items() if k not in ("x", "y", "_poly", "_label")} for r in rows]
+
+
+def run_export(fake_arcpy, gp, tmp_path, name="icm", **kw):
+    a = fake_arcpy([])
+    r = tools_impl.export_icm(a, Messages(a), gp, str(tmp_path / name), **kw)
+    return a, r
+
+
+def test_polygons_from_the_table_and_circles_for_the_rest(fake_arcpy, demo_gpkg, tmp_path):
+    a0, r0 = run_export(fake_arcpy, demo_gpkg, tmp_path, "plain")
+    ids = [x["node_id"] for x in r0["subcatchments"]]
+    assert len(ids) >= 4
+    withpoly, without = ids[:-2], ids[-2:]
+    pts = add_polygons(demo_gpkg, withpoly, parts={withpoly[0]})
+    a, r = run_export(fake_arcpy, demo_gpkg, tmp_path, "poly")
+    fc = a.memory[os.path.join(r["gdb"], "ICM_Subcatchments")]
+    assert fc["geom"] == "POLYGON" and len(fc["rows"]) == len(ids)
+    by = {x["subcatchment_id"]: x for x in fc["rows"]}
+    for nid in withpoly:
+        g = by[nid]["SHAPE@"]
+        assert g.partCount == (2 if nid == withpoly[0] else 1)
+        assert g.area == pytest.approx(400.0 + (100.0 if nid == withpoly[0] else 0.0))
+        assert (by[nid]["x"], by[nid]["y"]) == pytest.approx((g.labelPoint.X, g.labelPoint.Y), abs=1e-3)
+    for nid in without:                                   # circle of total_area on the node
+        x = by[nid]
+        assert x["SHAPE@"].partCount == 1
+        assert circle_area(x["SHAPE@"].pts) == pytest.approx(x["total_area"] * 1e4, rel=0.01)
+        assert (x["x"], x["y"]) == pytest.approx(pts[nid], abs=1e-3)
+        cx = sum(p.X for p in x["SHAPE@"].pts) / len(x["SHAPE@"].pts)
+        assert cx == pytest.approx(pts[nid][0], abs=0.01)
+    # total_area (the load area) and every other attribute are unchanged by the polygons
+    assert strip(r["subcatchments"]) == strip(r0["subcatchments"])
+    info = "\n".join(t for k, t in a.log if k == "info")
+    assert (f"Sub-catchment boundaries: {len(withpoly)} land-use polygons, {len(without)} circles of total_area "
+            "(no polygon), 1 multi-part") in info
+    assert any("more than one part" in t and "tell WWNet" in t for k, t in a.log if k == "warn")
+    notes = open(r["notes"], encoding="utf-8").read()
+    assert "POLYGON feature class" in notes and "visual only" in notes and "rejects multi-part" in notes
+    with open(r["subcatchments_csv"], newline="") as fh:
+        csvrows = {x["node_id"]: x for x in csv.DictReader(fh)}
+    assert float(csvrows[withpoly[0]]["x"]) == pytest.approx(by[withpoly[0]]["x"], abs=1e-3)
+    assert float(csvrows[withpoly[0]]["total_area"]) == pytest.approx(by[withpoly[0]]["total_area"])
+
+
+def test_no_table_exports_circles_with_otherwise_identical_attributes(fake_arcpy, demo_gpkg, tmp_path):
+    a, r = run_export(fake_arcpy, demo_gpkg, tmp_path)
+    fc = a.memory[os.path.join(r["gdb"], "ICM_Subcatchments")]
+    assert fc["geom"] == "POLYGON"
+    n = len(r["subcatchments"])
+    assert all(row["SHAPE@"].geom_kind == "POLYGON" for row in fc["rows"])
+    assert r["boundaries"] == {"table": False, "polygons": 0, "circles": n, "multipart": 0, "stale": 0}
+    assert f"0 land-use polygons, {n} circles of total_area (no polygon), 0 multi-part" in \
+        "\n".join(t for _, t in a.log)
+    assert not any("multi-part" in t and k == "warn" for k, t in a.log)
+
+
+def test_stale_polygons_and_null_geometry(fake_arcpy, demo_gpkg, tmp_path):
+    _a0, r0 = run_export(fake_arcpy, demo_gpkg, tmp_path, "plain")
+    ids = [x["node_id"] for x in r0["subcatchments"]]
+    gp_nodes = [n for (n,) in q(demo_gpkg, "SELECT node_id FROM wwn_nodes") if n not in ids]
+    assert gp_nodes
+    add_polygons(demo_gpkg, ids[:2], extra=gp_nodes[:1], null={ids[1]})
+    a, r = run_export(fake_arcpy, demo_gpkg, tmp_path, "poly")
+    assert r["boundaries"]["polygons"] == 1 and r["boundaries"]["stale"] == 1
+    assert r["boundaries"]["circles"] == len(ids) - 1
+    warns = "\n".join(t for k, t in a.log if k == "warn")
+    assert "no exported sub-catchment" in warns and gp_nodes[0] in warns and "no geometry" in warns
+
+
+def test_output_crs_28350_projects_polygons_and_label(fake_arcpy, demo_gpkg, tmp_path):
+    _a0, r0 = run_export(fake_arcpy, demo_gpkg, tmp_path, "plain")
+    ids = [x["node_id"] for x in r0["subcatchments"]]
+    add_polygons(demo_gpkg, ids[:1])
+    a = fake_arcpy([])
+    a.project_shift = {28350: (100.0, -50.0)}             # what the cursor's spatial_reference does
+    label = next(k for k in icm_export.OUT_SR if icm_export.OUT_SR[k] == 28350)
+    r = tools_impl.export_icm(a, Messages(a), demo_gpkg, str(tmp_path / "p"), out_sr_label=label)
+    fc = a.memory[os.path.join(r["gdb"], "ICM_Subcatchments")]
+    assert fc["sr"].factoryCode == 28350
+    row = next(x for x in fc["rows"] if x["subcatchment_id"] == ids[0])
+    xs = [p[0] for p in row["SHAPE@"].polys[0][0]]
+    assert row["x"] == pytest.approx(row["SHAPE@"].labelPoint.X, abs=1e-3)
+    assert min(xs) < row["x"] < max(xs)
+    a2, r2 = run_export(fake_arcpy, demo_gpkg, tmp_path, "p7850")
+    row2 = next(x for x in a2.memory[os.path.join(r2["gdb"], "ICM_Subcatchments")]["rows"]
+                if x["subcatchment_id"] == ids[0])
+    assert row["x"] - row2["x"] == pytest.approx(100.0, abs=1e-2)
+
+
+def test_fake_arcpy_rejects_a_point_in_a_polygon_class(fake_arcpy, tmp_path):
+    a = fake_arcpy([])
+    a.gdbs.add("g")
+    a.management.CreateFeatureclass("g", "poly", "POLYGON", spatial_reference=None)
+    with a.da.InsertCursor(os.path.join("g", "poly"), ["SHAPE@"]) as ins:
+        with pytest.raises(RuntimeError):
+            ins.insertRow([a.PointGeometry(a.Point(1, 2))])
+        ins.insertRow([a.Polygon(a.Array([a.Point(0, 0), a.Point(0, 1), a.Point(1, 1)]))])
+
+
+def test_report_only_and_gravity_only_paths(fake_arcpy, demo_gpkg, tmp_path):
+    _a0, r0 = run_export(fake_arcpy, demo_gpkg, tmp_path, "plain")
+    add_polygons(demo_gpkg, [x["node_id"] for x in r0["subcatchments"]][:3])
+    a, r = run_export(fake_arcpy, demo_gpkg, tmp_path, "rep", report_only=True)
+    assert r["gdb"] is None and not any(k.endswith("ICM_Subcatchments") for k in a.memory)
+    a, r = run_export(fake_arcpy, demo_gpkg, tmp_path, "grav", gravity_only=True)
+    fc = a.memory[os.path.join(r["gdb"], "ICM_Subcatchments")]
+    assert fc["geom"] == "POLYGON"
+    assert r["boundaries"]["polygons"] + r["boundaries"]["stale"] == 3

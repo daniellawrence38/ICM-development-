@@ -1326,12 +1326,15 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
         subs_fc = os.path.join(gdb, "ICM_Subcatchments")
         subs_path = os.path.join(out_folder, f"{stem}_ICM_subcatchments.csv")
         if data["subcatchments"]:
-            no_xy = icm_export.set_subcatchment_xy(data["subcatchments"], xy)
+            shapes, labels = icm_export.read_boundaries(arcpy, gpkg_path, data["subcatchments"], sr, gpkg)
+            data["boundaries"] = icm_export.recount_boundaries(data["boundaries"], data["subcatchments"],
+                                                              data["warnings"])
+            no_xy = icm_export.set_subcatchment_xy(data["subcatchments"], xy, labels)
             if no_xy:
                 data["warnings"].append(f"{no_xy} sub-catchment(s) drain to a node without a location: no x / y.")
-            icm_export.write_gdb(arcpy, gdb, "ICM_Subcatchments", "POINT", icm_export.SUBCATCHMENT_FIELDS,
+            icm_export.write_gdb(arcpy, gdb, "ICM_Subcatchments", "POLYGON", icm_export.SUBCATCHMENT_FIELDS,
                                  data["subcatchments"], "subcatchment_id", None, None, sr, timings=sub_tm,
-                                 extra_geom=icm_export.subcatchment_geometry_fn(arcpy, sr, xy))
+                                 extra_geom=icm_export.subcatchment_geometry_fn(arcpy, sr, xy, shapes))
             icm_export.write_csv(subs_path, icm_export.SUBCATCHMENT_FIELDS, data["subcatchments"])
             subs_csv = subs_path
             lap("sub-catchments")
@@ -1372,6 +1375,7 @@ def export_icm(arcpy, msgs: Messages, gpkg_path: str, out_folder: str,
                       f"trade flow {lo['trade_flow_lps']:.2f} L/s (trade profile {icm_export.TRADE_PROFILE}), "
                       f"additional foul flow {lo['additional_foul_flow_lps']:.2f} L/s; ADWF {lo['adwf_lps']:.2f} L/s. "
                       "Set the per capita flow and diurnal factors in ICM's Waste Water / Trade Waste events.")
+            msgs.info(icm_export.boundaries_message(data["boundaries"]))
         _export_warnings_and_connectivity(msgs, data)
         msgs.info(f"Connectivity report (every dead end, closed loop, isolated node and outfall): {conn_csv}")
         msgs.info(f"Geodatabase: {gdb}")
