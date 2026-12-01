@@ -573,8 +573,10 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
             per_node[node] = per_node.get(node, 0.0) + share
             rows_used.add(rcode or suffix)
             ld = loads.setdefault((node, suffix), {"area": 0.0, "land_use": land_use, "rcode": rcode,
-                                                   "zones": set(), "codes": set(), "lps": 0.0})
+                                                   "zones": set(), "codes": set(), "lps": 0.0,
+                                                   "zone_area": {}})
             ld["area"] += share
+            ld["zone_area"][zname] = ld["zone_area"].get(zname, 0.0) + share
             ld["lps"] += sha * lps_ha
             ld["zones"].add(str(ztext).strip() if ztext is not None else "(blank)")
             if rcode and raw is not None and str(raw).strip():
@@ -648,8 +650,12 @@ def calculate(zones, rcodes, sewers, rules: Rules, opts: Options | None = None, 
             a = per.setdefault(sc["outlet_node_id"], [0.0, 0.0])
             a[0] += sc["net_area_ha"]
             a[1] += sc["adwf_lps"]
+        by_node: dict = {}
+        for (node, _sfx), ld in loads.items():
+            by_node.setdefault(node, []).append(ld)
         for c in catchments:
             c["loaded_ha"], c["adwf_lps"] = per.get(c["node_id"], (0.0, 0.0))
+            c["label"], c["rcode"], c["zone"] = _catchment_labels(by_node.get(c["node_id"], ()))
         secs = time.perf_counter() - t0
         multi = sum(1 for c in catchments if c["parts"] > 1)
         t.update({"catchment_nodes": len(catchments), "catchment_cell_m": info["cell"], "catchment_multi": multi,
@@ -872,6 +878,46 @@ def trace_cells(cells, c: float = 1.0) -> list:
                 rs.append(h)
                 break
     return [[[(x * c, y * c) for x, y in r + [r[0]]] for r in rs] for _a, rs in polys]
+
+
+def load_label(parts, max_parts: int = 3):
+    """Short text for what a load came from: parts = (area, text) pairs. One text -> 'R20'; several ->
+    'R20 78% / R40 22%' (integer percent of the total, largest first); beyond max_parts -> ' / +N more'."""
+    merged: dict = {}
+    for a, text in parts:
+        if text is None or str(text) == "":
+            continue
+        merged[str(text)] = merged.get(str(text), 0.0) + float(a)
+    if not merged:
+        return None
+    items = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+    if len(items) == 1:
+        return items[0][0]
+    total = sum(a for _t, a in items) or 1.0
+    shown = [f"{t} {round(100.0 * a / total)}%" for t, a in items[:max_parts]]
+    out = " / ".join(shown)
+    if len(items) > max_parts:
+        out += f" / +{len(items) - max_parts} more"
+    return out
+
+
+def _top(d: dict):
+    return max(d.items(), key=lambda kv: (kv[1], kv[0]))[0] if d else None
+
+
+def _catchment_labels(node_loads) -> tuple:
+    """(label, rcode, zone) for one node from its land use loads (dicts from calculate)."""
+    parts, rc, zn = [], {}, {}
+    for ld in node_loads:
+        za = ld.get("zone_area") or {}
+        for z, a in za.items():
+            zn[z] = zn.get(z, 0.0) + a
+        if ld["land_use"] == "residential" and ld["rcode"]:
+            parts.append((ld["area"], ld["rcode"]))
+            rc[ld["rcode"]] = rc.get(ld["rcode"], 0.0) + ld["area"]
+        else:
+            parts.append((ld["area"], _top(za)))
+    return load_label(parts), _top(rc), _top(zn)
 
 
 def build_catchments(polys, sindex, us_node, opts: Options) -> tuple:

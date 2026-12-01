@@ -421,3 +421,36 @@ def test_catchments_coarsen_over_the_cell_limit(rules, monkeypatch):
     res = dm.calculate(zones, [], sw, rules)
     assert res.totals["catchment_cell_m"] == 10.0
     assert any("coarsened" in ln for ln in res.lines)
+
+
+# ------------------------------------------------------------------ labels (what each load was calculated from)
+
+def test_load_label_formats():
+    assert dm.load_label([(5.0, "R20")]) == "R20"
+    assert dm.load_label([(78.0, "R20"), (22.0, "R40")]) == "R20 78% / R40 22%"
+    assert dm.load_label([(22.0, "R40"), (78.0, "R20")]) == "R20 78% / R40 22%"      # largest first
+    assert dm.load_label([(1.0, "R20"), (1.0, "R20"), (2.0, "R40")]) == "R20 50% / R40 50%"   # equal texts merge
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C"), (1, "D"), (1, "E")]) == "A 36% / B 27% / C 18% / +2 more"
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C")]) == "A 44% / B 33% / C 22%"
+    assert dm.load_label([(4, "A"), (3, "B"), (2, "C")], max_parts=2) == "A 44% / B 33% / +1 more"
+    assert dm.load_label([]) is None and dm.load_label([(1.0, None)]) is None
+
+
+def test_catchment_labels_rcode_and_zone(rules):
+    import re
+    zones = [{"id": 1, "zone": "Residential", "rings": [cw(0, 0, 100, 100)]},
+             {"id": 2, "zone": "General commercial", "rings": [cw(200, 0, 300, 100)]}]
+    rc = [{"id": 1, "rcode": "R20", "rings": [cw(-10, -10, 70, 110)]},
+          {"id": 2, "rcode": "R40", "rings": [cw(70, -10, 110, 110)]}]
+    sw = [{"conduit_id": "S1", "us_node_id": "A", "coords": [(50, -5), (50, 105)]},
+          {"conduit_id": "S2", "us_node_id": "B", "coords": [(250, -5), (250, 105)]}]
+    res = dm.calculate(zones, rc, sw, rules)
+    cs = _by_node(res)
+    a = cs["A"]
+    assert a["rcode"] == "R20" and a["zone"] == "Residential"
+    m = re.fullmatch(r"R20 (\d+)% / R40 (\d+)%", a["label"])
+    assert m and 60 <= int(m.group(1)) <= 80 and int(m.group(1)) > int(m.group(2))
+    b = cs["B"]
+    assert b["label"] == "General commercial" and b["zone"] == "General commercial" and b["rcode"] is None
+    off = dm.calculate(zones, rc, sw, rules, dm.Options(polygon_cell_m=0))     # loads unchanged by labelling
+    assert off.subcatchments == res.subcatchments and off.totals["adwf_total_lps"] == res.totals["adwf_total_lps"]

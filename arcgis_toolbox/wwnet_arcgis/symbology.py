@@ -120,6 +120,11 @@ def style_land_use_catchments(layer):
     symbol.outlineColor = {"RGB": _style().rgb("#1b3a5c") + [100]}
     symbol.outlineWidth = 0.75
     layer.symbology = sym
+    try:
+        if layer.supports("SHOWLABELS"):
+            _label(layer, "$feature.label")      # the DS 50 R-code / planning zone the load came from
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def style_pump_stations(layer):

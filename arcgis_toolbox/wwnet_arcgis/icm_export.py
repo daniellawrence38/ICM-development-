@@ -93,6 +93,7 @@ SUBCATCHMENT_FIELDS = [("subcatchment_id", "TEXT"), ("node_id", "TEXT"), ("syste
                        ("trade_profile", "LONG"), ("additional_foul_flow", "DOUBLE"), ("x", "DOUBLE"),
                        ("y", "DOUBLE"), ("wwn_adwf_lps", "DOUBLE"), ("wwn_residential_ha", "DOUBLE"),
                        ("wwn_commercial_ha", "DOUBLE"), ("wwn_industrial_ha", "DOUBLE"), ("wwn_rcodes", "TEXT"),
+                       ("wwn_label", "TEXT"),
                        ("notes", "TEXT")]
 WASTEWATER_PROFILE = 1
 TRADE_PROFILE = 1
@@ -209,7 +210,9 @@ def build(gpkg_path: str, gravity_only: bool = False) -> dict:
             if "wwn_subcatchments" in tables else []
         loads = _rows(con, "SELECT load_id, node_id, connections, adwf_lps, profile_id FROM wwn_node_loads "
                            "ORDER BY load_id") if "wwn_node_loads" in tables else []
-        polys = _rows(con, "SELECT node_id, parts, label_x, label_y FROM wwn_land_use_catchments ORDER BY node_id") \
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({LAND_USE_CATCHMENTS})")}
+        polys = _rows(con, "SELECT node_id, parts, label_x, label_y" + (", label" if "label" in cols else "")
+                     + " FROM wwn_land_use_catchments ORDER BY node_id") \
             if LAND_USE_CATCHMENTS in tables else None
         meta = dict(con.execute("SELECT key, value FROM wwn_meta").fetchall()) if "wwn_meta" in tables else {}
         stations = _rows(con, "SELECT ps_id, wet_well_node_id, discharge_node_id, rising_main_id, pump_rate_lps, "
@@ -789,6 +792,11 @@ def _demand():
     return shared.core("demand")
 
 
+def _lbl(n: dict, text: str, flow_lps: float):
+    """Fallback label weight: the ADWF in L/s of each source, so one consistent measure for every kind of load."""
+    n["lbl"][text] = n["lbl"].get(text, 0.0) + flow_lps
+
+
 def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: list) -> dict:
     """ICM foul sub-catchments, one per loaded node: {'rows': [...], 'summary': {...}}. Flows as the WWNet engine
     loads them in Run Simulation (DS 50 daily flow / 86400; manual ADWF; node loads). Residential population is the
@@ -819,7 +827,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
 
     def node_row(nid):
         return nodes.setdefault(nid, {"pop": 0.0, "trade": 0.0, "aff": 0.0, "res": 0.0, "com": 0.0, "ind": 0.0,
-                                      "codes": {}, "src": []})
+                                      "codes": {}, "src": [], "lbl": {}})
 
     for s in subs:
         nid = s["outlet_node_id"]
@@ -834,6 +842,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
             if s["adwf_lps"] > 0:
                 n = node_row(nid)
                 n["aff"] += s["adwf_lps"]
+                _lbl(n, "manual ADWF", s["adwf_lps"])
                 n["src"].append(f"{s['subcatchment_id']} manual ADWF {s['adwf_lps']:.4g} L/s")
             continue
         area = s.get("net_area_ha")
@@ -850,6 +859,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
             num, _note = dm.parse_rcode(s.get("rcode"))
             row, _rnote = rt.residential_row(num)
             n["pop"] += area * row[2] * row[3] / per_capita
+            _lbl(n, row[1], area * row[2] * row[3] / 86400.0)
             n["res"] += area
             n["codes"][row[1]] = n["codes"].get(row[1], 0.0) + area
         else:
@@ -858,6 +868,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
             if lps_ha is None:
                 lps_ha = rt.non_residential_lps_per_ha("suburban_commercial_school_hospital_public")
             n["trade"] += area * lps_ha
+            _lbl(n, "Industrial" if lu == "industrial" else "Commercial", area * lps_ha)
             n["ind" if lu == "industrial" else "com"] += area
         if not str(s["subcatchment_id"]).startswith(dm.ID_PREFIX):
             n["src"].append(f"{s['subcatchment_id']} {lu} {area:.4g} ha")
@@ -873,6 +884,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
             profiles.add(ld["profile_id"])
         n = node_row(nid)
         n["aff"] += a
+        _lbl(n, "node load", a)
         n["src"].append(f"node load {ld['load_id']} {a:.4g} L/s")
     rows = []
     for nid in sorted(nodes):
@@ -893,6 +905,7 @@ def subcatchments(subs: list, loads: list, meta: dict, node_ids: set, warnings: 
                      "x": None, "y": None, "wwn_adwf_lps": _r(adwf, 5),
                      "wwn_residential_ha": _r(n["res"], 4), "wwn_commercial_ha": _r(n["com"], 4),
                      "wwn_industrial_ha": _r(n["ind"], 4), "wwn_rcodes": codes or None,
+                     "wwn_label": dm.load_label((w, t) for t, w in n["lbl"].items()),
                      "notes": "; ".join(n["src"]) or None, "_extra": True, "_geom": nid})
     if missing:
         warnings.append(f"{len(missing)} sub-catchment(s) / node load(s) drain to a node that is not in the model: "
@@ -927,6 +940,8 @@ def mark_boundaries(rows: list, polys: list | None, warnings: list) -> dict:
         r["_poly"] = p is not None
         r["_label"] = _xy((p["label_x"], p["label_y"])) if p is not None else None
         if p is not None:
+            if p.get("label"):
+                r["wwn_label"] = p["label"]
             seen.add(r["node_id"])
             multi += (p.get("parts") or 1) > 1
     stale = sorted(set(by_node) - seen)
@@ -1319,6 +1334,9 @@ def notes_text(gpkg_path: str, out_sr_label: str, gdb: str, nodes_csv: str, cond
             "ADWF and node loads",
             "  Flows are L/s: set the ODIC unit to l/s if ICM's flow unit is m3/s. wwn_* fields: for checking",
             "  (wwn_adwf_lps = the node's ADWF as WWNet simulates it).",
+            "  wwn_label = what the load was calculated from (DS 50 R-code for residential, planning zone otherwise): in",
+            "  ODIC map it to a user text field (e.g. User text 1) and pick that field for the sub-catchment labels in",
+            "  the GeoPlan properties.",
             "  In ICM create a Waste Water event with profile "
             f"{WASTEWATER_PROFILE}: per capita flow {pc:g} l/hd/d and the diurnal",
             f"  multipliers; and a Trade Waste event with profile {TRADE_PROFILE}: flow scaling factor 1.0 and the "

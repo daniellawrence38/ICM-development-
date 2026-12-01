@@ -264,7 +264,8 @@ def test_tool_parameters_update_and_execute(pyt, world):
 
 # ------------------------------------------------------------------ sub-catchment polygons (wwn_land_use_catchments)
 
-CATCH_COLS = ["fid", "geom", "node_id", "area_ha", "loaded_ha", "adwf_lps", "parts", "label_x", "label_y", "run_at"]
+CATCH_COLS = ["fid", "geom", "node_id", "area_ha", "loaded_ha", "adwf_lps", "parts", "label_x", "label_y", "run_at", "label",
+             "rcode", "zone"]
 
 
 def test_catchment_table_contract_and_rewrite(world):
@@ -314,3 +315,44 @@ def test_catchments_not_written_in_preview_and_layer_added(world):
 def test_catchment_style_registered():
     from wwnet_arcgis import symbology
     assert symbology._STYLERS["wwn_land_use_catchments"] is symbology.style_land_use_catchments
+
+
+def test_catchment_labels_in_the_table(world):
+    a, lyr, gp, _layers = world
+    res = run(a, lyr, gp)
+    rows = q(gp, "SELECT node_id, label, rcode, zone FROM wwn_land_use_catchments")
+    by = {c["node_id"]: c for c in res.catchments}
+    assert rows and all(r[1] for r in rows) and all(r[3] for r in rows)
+    assert all((r[1], r[2], r[3]) == (by[r[0]]["label"], by[r[0]]["rcode"], by[r[0]]["zone"]) for r in rows)
+    assert any(r[2] and r[1].startswith(r[2]) for r in rows)                     # residential: starts with its R-code
+    assert any(r[2] is None and r[1] == r[3] for r in rows)                      # non-residential: the zone name
+
+
+def test_catchment_table_from_the_earlier_build_is_upgraded(world):
+    a, lyr, gp, _layers = world
+    run(a, lyr, gp)
+    con = sqlite3.connect(gp)
+    con.execute("DROP TABLE wwn_land_use_catchments")
+    con.execute("CREATE TABLE wwn_land_use_catchments (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON, "
+                "node_id TEXT NOT NULL UNIQUE, area_ha REAL, loaded_ha REAL, adwf_lps REAL, parts INTEGER, "
+                "label_x REAL, label_y REAL, run_at TEXT)")
+    con.commit()
+    con.close()
+    assert run(a, lyr, gp) is not None
+    cols = [r[1] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")]
+    assert cols[-3:] == ["label", "rcode", "zone"]
+    assert all(r[0] for r in q(gp, "SELECT label FROM wwn_land_use_catchments"))
+
+
+def test_catchment_layer_labels_switched_on():
+    from wwnet_arcgis import symbology
+    lc = NS(expression=None, visible=False)
+    sym = NS(renderer=NS(symbol=NS()), updateRenderer=lambda name: None)
+    lyr = NS(symbology=sym, showLabels=False, supports=lambda k: k == "SHOWLABELS", listLabelClasses=lambda: [lc])
+    symbology.style_land_use_catchments(lyr)
+    assert lyr.showLabels is True and lc.expression == "$feature.label" and lc.visible
+    # a layer that cannot label, or labels that fail, never fail the styler
+    lyr2 = NS(symbology=sym, showLabels=False, supports=lambda k: False, listLabelClasses=lambda: [lc])
+    symbology.style_land_use_catchments(lyr2)
+    assert lyr2.showLabels is False
+    symbology.style_land_use_catchments(NS(symbology=sym, supports=lambda k: 1 / 0))

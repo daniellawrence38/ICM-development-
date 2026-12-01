@@ -26,7 +26,7 @@ LAND_USE_DDL = f"""CREATE TABLE IF NOT EXISTS {LAND_USE_TABLE} (
 CATCHMENT_DDL = f"""CREATE TABLE IF NOT EXISTS {CATCHMENT_TABLE} (
   fid INTEGER PRIMARY KEY AUTOINCREMENT, geom MULTIPOLYGON,
   node_id TEXT NOT NULL UNIQUE, area_ha REAL, loaded_ha REAL, adwf_lps REAL, parts INTEGER,
-  label_x REAL, label_y REAL, run_at TEXT)"""
+  label_x REAL, label_y REAL, run_at TEXT, label TEXT, rcode TEXT, zone TEXT)"""
 
 
 def core():
@@ -200,6 +200,10 @@ def _ensure_land_use_table(con):
 
 def _ensure_catchment_table(con):
     con.execute(CATCHMENT_DDL)
+    have = {r[1] for r in con.execute(f"PRAGMA table_info({CATCHMENT_TABLE})")}
+    for col in ("label", "rcode", "zone"):          # a table made by the earlier build has no label columns
+        if col not in have:
+            con.execute(f"ALTER TABLE {CATCHMENT_TABLE} ADD COLUMN {col} TEXT")
     con.execute("INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id) "
                 "VALUES (?, 'features', ?, 'Existing demand: one polygon per loaded node (visual; the future ICM "
                 "sub-catchment boundary). Calculate Existing Demand; rewritten each run', ?)",
@@ -221,9 +225,10 @@ def _write_catchments(con, catchments, run_at: str) -> int:
         envs.append(_blob_env(g))
         lx, ly = c["label_xy"]
         con.execute(f"INSERT INTO {CATCHMENT_TABLE} (geom, node_id, area_ha, loaded_ha, adwf_lps, parts, label_x, "
-                    "label_y, run_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "label_y, run_at, label, rcode, zone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (g, str(c["node_id"]), round(c["area_ha"], 4), round(c["loaded_ha"], 4),
-                     round(c["adwf_lps"], 5), int(c["parts"]), lx, ly, run_at))
+                     round(c["adwf_lps"], 5), int(c["parts"]), lx, ly, run_at, c.get("label"), c.get("rcode"),
+                     c.get("zone")))
         n += 1
     envs = [e for e in envs if e]
     box = ((min(e[0] for e in envs), min(e[1] for e in envs), max(e[2] for e in envs), max(e[3] for e in envs))

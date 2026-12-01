@@ -315,3 +315,39 @@ def test_report_only_and_gravity_only_paths(fake_arcpy, demo_gpkg, tmp_path):
     fc = a.memory[os.path.join(r["gdb"], "ICM_Subcatchments")]
     assert fc["geom"] == "POLYGON"
     assert r["boundaries"]["polygons"] + r["boundaries"]["stale"] == 3
+
+
+def test_wwn_label_from_the_table_else_the_fallback(fake_arcpy, demo_gpkg, tmp_path):
+    names = [f for f, _ in icm_export.SUBCATCHMENT_FIELDS]
+    assert names[names.index("wwn_rcodes") + 1] == "wwn_label"
+    a0, r0 = run_export(fake_arcpy, demo_gpkg, tmp_path, "plain")          # no table: fallback from the node's loads
+    rows0 = {x["node_id"]: x for x in r0["subcatchments"]}
+    ids = sorted(rows0)
+    assert all(x["wwn_label"] for x in rows0.values())
+    res = [x for x in rows0.values() if x["wwn_rcodes"]]
+    assert res and all(x["wwn_label"].startswith(x["wwn_rcodes"].split(" ")[0]) or "R" in x["wwn_label"] for x in res)
+    add_polygons(demo_gpkg, ids[:2])                                       # older table without a label column
+    _a, r1 = run_export(fake_arcpy, demo_gpkg, tmp_path, "old")
+    assert {x["node_id"]: x["wwn_label"] for x in r1["subcatchments"]} == {k: v["wwn_label"] for k, v in rows0.items()}
+    con = sqlite3.connect(demo_gpkg)
+    con.execute("ALTER TABLE wwn_land_use_catchments ADD COLUMN label TEXT")
+    con.execute("UPDATE wwn_land_use_catchments SET label='General commercial' WHERE node_id=?", (ids[0],))
+    con.commit()
+    con.close()
+    a2, r2 = run_export(fake_arcpy, demo_gpkg, tmp_path, "new")
+    by = {x["node_id"]: x["wwn_label"] for x in r2["subcatchments"]}
+    assert by[ids[0]] == "General commercial"                              # the table label wins
+    assert by[ids[1]] == rows0[ids[1]]["wwn_label"]                        # NULL label in the table: fallback
+    fc = a2.memory[os.path.join(r2["gdb"], "ICM_Subcatchments")]
+    assert {x["subcatchment_id"]: x["wwn_label"] for x in fc["rows"]}[ids[0]] == "General commercial"
+    assert "wwn_label = what the load was calculated from" in open(r2["notes"], encoding="utf-8").read()
+
+
+def test_fallback_label_weights_are_adwf():
+    subs = [_subs(subcatchment_id="LU-N1-R20", net_area_ha=1.0),
+            _subs(subcatchment_id="LU-N1-IND", land_use="industrial", rcode=None, net_area_ha=0.5),
+            _subs(subcatchment_id="M1", outlet_node_id="N2", adwf_lps=0.3)]
+    loads = [{"load_id": "CP-N2", "node_id": "N2", "connections": 10, "adwf_lps": None, "profile_id": None}]
+    rows = {r["node_id"]: r for r in icm_export.subcatchments(subs, loads, {}, {"N1", "N2"}, [])["rows"]}
+    assert rows["N1"]["wwn_label"].startswith("R20") and "Industrial" in rows["N1"]["wwn_label"]
+    assert rows["N2"]["wwn_label"].startswith("manual ADWF") and "node load" in rows["N2"]["wwn_label"]
