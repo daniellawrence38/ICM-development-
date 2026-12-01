@@ -65,8 +65,8 @@ SEWER_FIELDS = {
 }
 
 PRESSURE_FIELDS = {
-    "ps_id": _f("Pump station ID field (required), the SAP functional location. Use Set / Import Pump Station "
-                "Data with this ID later.", "SAP_ID"),
+    "ps_id": _f("Pump station ID field (required whenever a pump station layer is given), the SAP functional "
+                "location. Use Set / Import Pump Station Data with this ID later.", "SAP_ID"),
     "ps_alt_id": _f("Pump station fallback ID field, used when the ID field is empty.", "ID"),
     "ps_name": _f("Pump station name field.", "SAP_NAME"),
     "ps_name2": _f("Pump station second name field.", "PSNAME"),
@@ -95,8 +95,9 @@ _USE_SEL_SEWER = (
 _USE_SEL_NETWORK = (
     "One switch for every source layer (sewers, access chambers, connection points, pump stations, pressure "
     "mains). On (default): features selected in a layer are the only ones read from it; a layer with nothing "
-    "selected is read as follows. Gravity sewers: the whole layer. Access chambers and connection points: only "
-    "those within the selected sewers' extent (plus any the selected sewers refer to by ID). Pump stations and "
+    "selected is read as follows. Gravity sewers: the whole layer (the dialog warns). Access chambers and "
+    "connection points: only those within the sewers' extent (plus any the sewers refer to by ID); the whole "
+    "chamber layer when no sewers are selected either. Pump stations and "
     "pressure mains: those within the model area. A definition query on a layer always applies. Off: "
     "selections are ignored.")
 _USE_SEL_PRESSURE = (

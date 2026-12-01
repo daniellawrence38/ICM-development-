@@ -11,7 +11,6 @@ from wwnet_arcgis import tool_help
 
 TOOLBOX = Path(__file__).resolve().parents[1]
 PYT = TOOLBOX / "WWNet.pyt"
-REMOVED = {"ps_use_selected"}      # removed in the parallel change (merged into use_selected): no help written
 
 
 def load_pyt():
@@ -28,8 +27,6 @@ def pyt(fake_arcpy):
 
 
 def _needs_help(p) -> bool:
-    if p.name in REMOVED:
-        return False
     if p.direction == "Input":
         return True
     # real outputs the user picks (out_gpkg of New Model / Import Sewer Data, export_inp, out_csv ...); not the
@@ -50,7 +47,6 @@ def test_every_parameter_has_help(pyt):
                 assert (help_.get(p.name) or "").strip(), f"{cls}.{p.name} has no help"
         extra = set(help_) - names
         assert not extra, f"{cls}: help for unknown parameters {sorted(extra)}"
-        assert not set(help_) & REMOVED
     assert set(tool_help.HELP) <= {type(t).__name__ for t in tools}
 
 

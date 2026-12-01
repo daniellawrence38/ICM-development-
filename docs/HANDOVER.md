@@ -2,8 +2,10 @@ Branch: **`main`** (default; the 2026-11-26/27 + 12-01 session's `claude/icm-con
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 16 (gravity connectivity to outfalls, where we stopped), then 15 (existing demand from land
-use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and 11.**
+**Start here: section 17 (toolbox UI: toolsets, selection default, hover help; 2026-12-01, branch
+`ccr-a97eeae9-zf207v`), then 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing demand
+from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and
+11.** Section 5's Category column predates the toolsets of section 17.
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
 personal cloud environment `ICM-development-`, whose setup script builds `.venv` (pytest, pyflakes, maturin,
@@ -716,3 +718,52 @@ Next (one step at a time):
    542264882); overflow pipe inverts at the wet well must be at overflow level or ICM will route dry weather flow
    down them (check in ICM); ICM Waste Water / Trade Waste events (section 15 item 1) still to set up.
 
+## 17. 2026-12-01 (second session): toolbox UI review (toolsets, selections, hover help)
+
+Branch `ccr-a97eeae9-zf207v` (from `main` at 07983cb). Python only (no Rust change): install = `wwnet-arcgis-update`
++ Update WWNet + right-click the toolbox > **Refresh** (tool categories, parameters and the new `.pyt.xml` files changed).
+User asked for a UI / UX review of the data tools, *Use selected features only* on by default, recommendations first;
+then: "go ahead with it all and merge selection switches into one". Review findings and what was done:
+
+- **Selection**: *Use selected features only* now on by default in Import Sewer Data and Import Network Data (already on
+  in Import Pressure Data / Calculate Existing Demand). Import Network Data has ONE switch (`use_selected`) for every
+  source layer; `ps_use_selected` is gone (saved ModelBuilder models / scripts that set it must drop it). Dialog warnings
+  on the switch (`_check_sewer_selection` in WWNet.pyt): nothing selected in the gravity sewers (the WHOLE layer is read,
+  e.g. state-wide) or a selection ignored because the switch is off.
+- **Definition queries** now apply to every read (`sewer_import.definition_query` / `where_with_layer_query`): before,
+  with the switch off and in every extent / id lookup (context chambers, connection points, pump stations / mains with
+  nothing selected, zones) the cursor read the layer's data source and ignored the query. One info line per layer with
+  a query ("<label>: the layer's definition query is applied: ...").
+- **Bug fixed**: Import Network Data's pump station ID field (`pf_ps_id`) was Required although the pressure layers are
+  optional, so Pro would refuse to run without pressure layers (ERROR 000735; never confirmed in Pro). Now Optional,
+  with dialog errors from `check()`: pump stations without mains (or the reverse) and a missing pump station ID field.
+- **Import Network Data layout**: sewers, chambers, connection points, pump stations, mains, register, selection, join +
+  distance, output, add to map; categories Sewer options / Pressure options / Pump station register (TOML) / Sewer field
+  mapping / Pressure field mapping. Import Sewer Data / Import Pressure Data use the same order and category names.
+- **Greyed out when not applicable** (`update()`): connection point loads + radius (no connection point layer / loads
+  off), join distance (join off), register template (no register), pressure options (no pressure layers).
+- **Toolsets** (Pro sorts names, hence numbers): 1 Model (New, Add To Map), 2 Import (Import Network Data) with sub-toolset
+  `2 Import\Single steps` (Import Sewer / Pressure / Pump Station Data), 3 Edit (Join Dangling Sewer Ends, Set Pump
+  Station Data), 4 Loads (Calculate Existing Demand, Import Diurnal Profile, Assign Profile, Model Settings), 5 Analysis,
+  6 Results, 7 Export (Export To ICM), Calculators, Setup. **Unverified in Pro: the backslash sub-toolset** (if Pro
+  shows a toolset literally named "2 Import\Single steps", change `CAT_IMPORT_STEPS` to "2 Import").
+- **Labels** standardised (WWNet model; Add model layers to map / Add / refresh model layers on map; Show the ... layer on
+  the map; Preview only (write nothing)) and long option labels shortened; the detail moved to hover help.
+- **Hover help** (Sonnet agent, reviewed): `wwnet_arcgis/tool_help.py` holds HELP for every parameter of 23 tools (Verify
+  Setup has none); `package.py` writes `WWNet.<Class>.pyt.xml` (Python toolbox metadata, `dialogReference` per param,
+  `SyncOnce` TRUE) next to `WWNet.pyt` in both bundles. **Unverified in Pro** that Pro shows it (format as Pro writes it;
+  `param` has only `name` / `expression` attributes, Pro's sync should add the rest). Running from the repo folder has no
+  .pyt.xml (generated at packaging only).
+- A layer parameter given as a layer NAME (script / ModelBuilder text) now resolves to the map layer (`_map_layer`), so
+  its selection and definition query apply.
+
+Tests: toolbox 358 passed (new: dialog checks / enabling, one switch reaching the pressure step, definition queries,
+name resolution, hover help + packaging); pyflakes clean. Fake arcpy: layers carry `definitionQuery` (applied by a cursor
+on the layer, like Pro); `where_match` understands `(A) AND (B)` and `F = 'v'`.
+
+### Where we stopped (next session starts here)
+
+Next (one step at a time): user installs the update (Update WWNet + Refresh), then (1) opens Import Network Data and
+confirms the toolsets, the sub-toolset, the layout and a hover help text; (2) with nothing selected in Gravity sewers,
+sees the warning on the selection switch; (3) runs Self Test. Then continue with section 16's list (16 ICM errors,
+E346 / E656 / E1432 joins, 3051 overflow-only route).
