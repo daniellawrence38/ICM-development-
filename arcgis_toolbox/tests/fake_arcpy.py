@@ -344,8 +344,9 @@ class FakeParameter:
         return None if self.value is None else str(self.value)
 
 
-def make_layer(name, ds, selection=None, feature=True):
+def make_layer(name, ds, selection=None, feature=True, definition_query=""):
     return NS(name=name, dataSource=ds, isFeatureLayer=feature, isGroupLayer=False, isBroken=False,
+              definitionQuery=definition_query,
               getSelectionSet=lambda: list(selection) if selection else None)
 
 
@@ -451,7 +452,14 @@ def make_fake(layers=None, map_name="Map"):
     a.spatial_filter_supported = True  # False: SearchCursor raises TypeError for spatial_filter
 
     def where_match(where, row):
-        """Only `"F" IN (...)` (as built by the tool) is understood; anything else matches every row."""
+        """Understood: `(A) AND (B)` (a layer's definition query ANDed with the tool's clause), `"F" IN (...)`
+        (as built by the tool) and `F = 'v'`; anything else matches every row."""
+        both = re.fullmatch(r"\s*\((.*)\)\s+AND\s+\((.*)\)\s*", where or "", re.S)
+        if both:
+            return where_match(both.group(1), row) and where_match(both.group(2), row)
+        eq = re.fullmatch(r"""\s*"?(\w+)"?\s*=\s*'((?:[^']|'')*)'\s*""", where or "", re.S)
+        if eq:
+            return str(row.get(eq.group(1))) == eq.group(2).replace("''", "'")
         m = re.fullmatch(r'\s*"?(\w+)"?\s+IN\s*\((.*)\)\s*', where or "", re.S)
         if not m:
             return True
@@ -467,6 +475,9 @@ def make_fake(layers=None, map_name="Map"):
             a.cursor_calls.append((f, spatial_reference))
             sel = ds.getSelectionSet() if hasattr(ds, "getSelectionSet") else None
             rows = [r for i, r in enumerate(src["rows"], 1) if not sel or i in sel]
+            dq = getattr(ds, "definitionQuery", "")     # a cursor on the layer applies its query (like Pro)
+            if dq:
+                rows = [r for r in rows if where_match(dq, r)]
             if where_clause:
                 rows = [r for r in rows if where_match(where_clause, r)]
             if spatial_filter is not None:

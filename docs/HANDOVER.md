@@ -1,9 +1,13 @@
-Branch: **`main`** (default; the 2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
+Branch: **`main`** (default; the 2026-12-01 UI session's `ccr-a97eeae9-zf207v` is merged into it by PR, section 17; the
+2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 17 (sub-catchment polygons for ICM; pump run time calibration design, where we stopped), then 16 (gravity connectivity to outfalls), then 15 (existing demand from land
-use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge changed) and 11.**
+**Start here: section 18 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
+UI review; 2026-12-01, branch `ccr-ab35c1de-f7ofm2`), then 17 (toolbox UI: toolsets, selection default, hover help;
+branch `ccr-a97eeae9-zf207v`), 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing
+demand from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge
+changed) and 11.** Section 5's Category column predates the toolsets of section 17.
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
 personal cloud environment `ICM-development-`, whose setup script builds `.venv` (pytest, pyflakes, maturin,
@@ -716,8 +720,56 @@ Next (one step at a time):
    542264882); overflow pipe inverts at the wet well must be at overflow level or ICM will route dry weather flow
    down them (check in ICM); ICM Waste Water / Trade Waste events (section 15 item 1) still to set up.
 
+## 17. 2026-12-01 (second session): toolbox UI review (toolsets, selections, hover help)
 
-## 17. 2026-12-01 (session `ccr-ab35c1de-f7ofm2`): sub-catchment polygons for ICM; pump run time calibration (design)
+Branch `ccr-a97eeae9-zf207v` (from `main` at 07983cb). Python only (no Rust change): install = `wwnet-arcgis-update`
++ Update WWNet + right-click the toolbox > **Refresh** (tool categories, parameters and the new `.pyt.xml` files changed).
+User asked for a UI / UX review of the data tools, *Use selected features only* on by default, recommendations first;
+then: "go ahead with it all and merge selection switches into one". Review findings and what was done:
+
+- **Selection**: *Use selected features only* now on by default in Import Sewer Data and Import Network Data (already on
+  in Import Pressure Data / Calculate Existing Demand). Import Network Data has ONE switch (`use_selected`) for every
+  source layer; `ps_use_selected` is gone (saved ModelBuilder models / scripts that set it must drop it). Dialog warnings
+  on the switch (`_check_sewer_selection` in WWNet.pyt): nothing selected in the gravity sewers (the WHOLE layer is read,
+  e.g. state-wide) or a selection ignored because the switch is off.
+- **Definition queries** now apply to every read (`sewer_import.definition_query` / `where_with_layer_query`): before,
+  with the switch off and in every extent / id lookup (context chambers, connection points, pump stations / mains with
+  nothing selected, zones) the cursor read the layer's data source and ignored the query. One info line per layer with
+  a query ("<label>: the layer's definition query is applied: ...").
+- **Bug fixed**: Import Network Data's pump station ID field (`pf_ps_id`) was Required although the pressure layers are
+  optional, so Pro would refuse to run without pressure layers (ERROR 000735; never confirmed in Pro). Now Optional,
+  with dialog errors from `check()`: pump stations without mains (or the reverse) and a missing pump station ID field.
+- **Import Network Data layout**: sewers, chambers, connection points, pump stations, mains, register, selection, join +
+  distance, output, add to map; categories Sewer options / Pressure options / Pump station register (TOML) / Sewer field
+  mapping / Pressure field mapping. Import Sewer Data / Import Pressure Data use the same order and category names.
+- **Greyed out when not applicable** (`update()`): connection point loads + radius (no connection point layer / loads
+  off), join distance (join off), register template (no register), pressure options (no pressure layers).
+- **Toolsets** (Pro sorts names, hence numbers): 1 Model (New, Add To Map), 2 Import (Import Network Data) with sub-toolset
+  `2 Import\Single steps` (Import Sewer / Pressure / Pump Station Data), 3 Edit (Join Dangling Sewer Ends, Set Pump
+  Station Data), 4 Loads (Calculate Existing Demand, Import Diurnal Profile, Assign Profile, Model Settings), 5 Analysis,
+  6 Results, 7 Export (Export To ICM), Calculators, Setup. The backslash sub-toolset works in Pro (user, 2026-12-01).
+- **Labels** standardised (WWNet model; Add model layers to map / Add / refresh model layers on map; Show the ... layer on
+  the map; Preview only (write nothing)) and long option labels shortened; the detail moved to hover help.
+- **Hover help** (Sonnet agent, reviewed): `wwnet_arcgis/tool_help.py` holds HELP for every parameter of 23 tools (Verify
+  Setup has none); `package.py` writes `WWNet.<Class>.pyt.xml` (Python toolbox metadata, `dialogReference` per param,
+  `SyncOnce` TRUE) next to `WWNet.pyt` in both bundles. Shown in Pro (user, 2026-12-01); `param` carries only `name` /
+  `expression`, Pro's sync adds the rest. Running from the repo folder has no .pyt.xml (generated at packaging only).
+- A layer parameter given as a layer NAME (script / ModelBuilder text) now resolves to the map layer (`_map_layer`), so
+  its selection and definition query apply.
+
+Tests: toolbox 358 passed (new: dialog checks / enabling, one switch reaching the pressure step, definition queries,
+name resolution, hover help + packaging); pyflakes clean. Fake arcpy: layers carry `definitionQuery` (applied by a cursor
+on the layer, like Pro); `where_match` understands `(A) AND (B)` and `F = 'v'`.
+
+### Where we stopped (next session starts here)
+
+User installed the update in Pro and checked the toolsets, layout, hover help and selection warning: "All looks good"
+(2026-12-01), then asked to merge into `main` (PR from `ccr-a97eeae9-zf207v`). So the backslash sub-toolset and the
+`.pyt.xml` hover help work in Pro. No Self Test report was pasted for this build.
+
+Next: continue with section 16's list (16 ICM errors, E346 / E656 / E1432 joins, 3051 overflow-only route).
+
+## 18. 2026-12-01 (session `ccr-ab35c1de-f7ofm2`): sub-catchment polygons for ICM; pump run time calibration (design)
 
 User: "I need to be able to calibrate the run time of the pump stations and therefore the upstream flows based on
 actual run time data. Any ideas how to do this best? Also it would be good if the land use subcatchments had a
@@ -734,8 +786,8 @@ right-click toolbox > Refresh (new parameters).
   (CCW exteriors, CW holes, corner touch = turn most left, collinear vertices dropped, no smoothing). Cell doubles when
   the estimate exceeds 3,000,000 cells. Benchmark 1,521 ha / 3,042 sewers: 7.9 s here. VISUAL ONLY: no load, area or
   flow changes (`area_ha` = cells incl. gap fill; `loaded_ha` = the LU rows' net area; they differ by a few %).
-- Calculate Existing Demand: parameters *Sub-catchment polygon cell size (m; 0 = no polygons)* (5) and *gap fill (m)*
-  (10), category Options; table **`wwn_land_use_catchments`** (Python-created, not in `templates/schema.sql`):
+- Calculate Existing Demand: parameters *Sub-catchment polygon cell (m)* (5; 0 = no polygons) and *Sub-catchment
+  polygon gap fill (m)* (10), category Options (gap greyed out when the cell is 0); table **`wwn_land_use_catchments`** (Python-created, not in `templates/schema.sql`):
   `geom MULTIPOLYGON, node_id UNIQUE, area_ha, loaded_ha, adwf_lps, parts, label_x, label_y, run_at`, rewritten
   every run (emptied with cell 0), layer "Land use sub-catchments" (hollow dark-blue outline).
 - Export To ICM: `ICM_Subcatchments` is now a **POLYGON** feature class: the node's polygon (read through arcpy with
@@ -791,14 +843,25 @@ diurnal pattern, which only decides when the pumps run); daily data cannot calib
   the attributes table `wwn_ps_run_hours` (ps_id PK, run_hours_per_day, pump_rate_lps, notes, entered_at); results
   in the point table `wwn_ps_calibration` (layer "Pump station calibration", bands below 0.9 / 0.9-1.1 / above 1.1 /
   flagged / no data). CSV / XLSX reader + template kept in the module, not used by any tool.
-- Tools (26): **Set Pump Run Hours** (Data): station dropdown (as Set Pump Station Data; pre-fills an existing
+- Tools (26): **Set Pump Run Hours** (3 Edit): station dropdown (as Set Pump Station Data; pre-fills an existing
   entry), run hours per day, optional measured pump rate / notes / remove; prints that station's line and refreshes
-  the layer. **Calibrate Pump Run Times** (Analysis): every station (entered or not), table + layer.
+  the layer. **Calibrate Pump Run Times** (5 Analysis): every station (entered or not), table + layer.
 - Tests: toolbox 391 (32 new, `tests/test_calibration.py`), shared core 234 + 1 skipped.
 - Next (phase 2, not built): apply the factors in Export To ICM — default offered to the user: scale population and
   trade flow per station catchment (one Waste Water profile; uncalibrated values kept in wwn_ fields); alternative
   one wastewater profile per station (per capita 180 x factor). No answer yet. Also open: measured pump rates
   (flow meters / drawdown tests) — not answered; factors use the register design flow until entered.
+
+### Aligned with the UI review (section 17, merged from `main` into this branch)
+User: "The layout seems to conflict with improvements made as part of the UX/ui update ... ensure these align with the
+new menu system and input". Merged `origin/main` (671d6a4) and adapted: Set Pump Run Hours in toolset **3 Edit**
+(next to Set Pump Station Data; same station dropdown), Calibrate Pump Run Times in **5 Analysis**; standard labels
+("WWNet model", "Preview only (write nothing)", "Show the Pump station calibration layer on the map" = `show_layer`,
+was `add_to_map`); short labels with the detail in hover help (`tool_help.HELP` entries for both tools and the two
+polygon parameters; `.pyt.xml` generated for 26 tools); dialog validation through `check()` (base class) instead of
+overriding updateMessages; greyed out when not applicable: hours / rate / notes when *Remove this station's entry* is
+ticked, polygon gap fill when the cell is 0; factor min >= max is a dialog error; README tool table updated.
+Tests: toolbox 405, shared core 234 + 1 skipped, pyflakes clean.
 
 ### Where we stopped (next session starts here) — end of the 2026-12-01 (ccr-ab35c1de) session
 1. User installs the `wwnet-arcgis-update` artifact of this branch's tip (Update WWNet, Refresh toolbox), re-runs

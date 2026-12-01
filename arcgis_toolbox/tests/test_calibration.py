@@ -454,15 +454,34 @@ def pyt(fake_arcpy):
 
 def test_pyt_calibrate_tool(pyt):
     t = pyt.CalibratePumpRunTimes()
-    assert t.label == "Calibrate Pump Run Times" and t.category == "Analysis"
-    assert [p.name for p in t.getParameterInfo()] == ["gpkg", "preview", "add_to_map", "factor_min", "factor_max",
-                                                       "out_gpkg"]
+    assert t.label == "Calibrate Pump Run Times" and t.category == "5 Analysis"
+    ps = t.getParameterInfo()
+    assert [p.name for p in ps] == ["gpkg", "preview", "show_layer", "factor_min", "factor_max", "out_gpkg"]
+    assert ps[1].displayName == "Preview only (write nothing)" and ps[3].category == "Options"
     assert pyt.CalibratePumpRunTimes in pyt.Toolbox().tools and pyt.SetPumpRunHours in pyt.Toolbox().tools
+    ps[3].value, ps[4].value = 1.5, 1.2                     # min above max: dialog error
+    t.updateMessages(ps)
+    assert ps[4].message and "above" in ps[4].message
+
+
+def test_pyt_set_run_hours_remove_greys_out_the_values(pyt, model):
+    t = pyt.SetPumpRunHours()
+    ps = t.getParameterInfo()
+    by = {p.name: p for p in ps}
+    by["gpkg"].value = model
+    t.updateParameters(ps)
+    assert all(by[n].enabled for n in ("hours", "rate", "notes"))
+    by["remove"].value = True
+    t.updateParameters(ps)
+    assert not any(by[n].enabled for n in ("hours", "rate", "notes"))
+    by["hours"].value = 30.0                                # ignored when removing: no dialog error
+    t.updateMessages(ps)
+    assert not by["hours"].message
 
 
 def test_pyt_set_run_hours_dropdown_and_prefill(pyt, model):
     t = pyt.SetPumpRunHours()
-    assert t.label == "Set Pump Run Hours" and t.category == "Data"
+    assert t.label == "Set Pump Run Hours" and t.category == "3 Edit"
     ps = t.getParameterInfo()
     assert [p.name for p in ps] == ["gpkg", "station", "hours", "rate", "notes", "remove", "out_gpkg"]
     assert ps[1].filter.type == "ValueList" and ps[2].parameterType == "Optional"

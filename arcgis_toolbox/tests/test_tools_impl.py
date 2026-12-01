@@ -340,13 +340,23 @@ def test_pyt_tools_parameters_and_categories(fake_arcpy):
     mod = load_pyt()
     tb = mod.Toolbox()
     tools = {t().label: t() for t in tb.tools}
-    assert list(tools) == ["New Model", "Add Model To Map", "Model Settings", "Join Dangling Sewer Ends",
-                           "Import Network Data", "Import Sewer Data", "Import Pressure Data", "Set Pump Station Data",
-                           "Import Pump Station Data", "Calculate Existing Demand", "Set Pump Run Hours", "Import Diurnal Profile", "Assign Profile", "Export To ICM",
-                           "Check Model", "Run Design",
-                           "Run Simulation", "Calibrate Pump Run Times", "Trace", "Show Simulation Run", "Compare Simulation Runs",
-                           "Plot Hydrograph", "Pipe Capacity", "Verify Setup", "Self Test", "Update WWNet"]
-    assert {t.category for t in tools.values()} == {"Model", "Data", "Analysis", "Results", "Calculators", "Setup"}
+    assert list(tools) == ["New Model", "Add Model To Map",
+                           "Import Network Data", "Import Sewer Data", "Import Pressure Data", "Import Pump Station Data",
+                           "Join Dangling Sewer Ends", "Set Pump Station Data", "Set Pump Run Hours",
+                           "Calculate Existing Demand", "Import Diurnal Profile", "Assign Profile", "Model Settings",
+                           "Check Model", "Run Design", "Run Simulation", "Trace", "Calibrate Pump Run Times",
+                           "Show Simulation Run", "Compare Simulation Runs", "Plot Hydrograph",
+                           "Export To ICM",
+                           "Pipe Capacity", "Verify Setup", "Self Test", "Update WWNet"]
+    cats = {t.label: t.category for t in tools.values()}
+    assert sorted(set(cats.values())) == ["1 Model", "2 Import", "2 Import\\Single steps", "3 Edit", "4 Loads",
+                                          "5 Analysis", "6 Results", "7 Export", "Calculators", "Setup"]
+    assert cats["Import Network Data"] == "2 Import" and cats["Import Sewer Data"] == "2 Import\\Single steps"
+    assert cats["Model Settings"] == "4 Loads" and cats["Export To ICM"] == "7 Export"
+    assert cats["Set Pump Run Hours"] == "3 Edit" and cats["Calibrate Pump Run Times"] == "5 Analysis"
+    # the tool list follows the toolsets (Pro sorts by name anyway; this keeps the code readable)
+    order = [cats[label] for label in tools]
+    assert order == sorted(order, key=lambda c: (not c[0].isdigit(), c[0] if c[0].isdigit() else 0))
     for t in tools.values():
         params = t.getParameterInfo()
         assert all(p.name and p.datatype for p in params) and len({p.name for p in params}) == len(params)
@@ -393,7 +403,7 @@ def test_pyt_import_profile_tool_by_name(fake_arcpy, tmp_path, demo_gpkg):
     fake_arcpy([])
     mod = load_pyt("wwnet_pyt_prof")
     t = mod.ImportDiurnalProfile()
-    assert t.category == "Data" and t.label == "Import Diurnal Profile"
+    assert t.category == "4 Loads" and t.label == "Import Diurnal Profile"
     params = t.getParameterInfo()
     assert [p.name for p in params] == ["gpkg", "profile_id", "csv", "description", "set_default", "normalise",
                                         "pasted", "out_gpkg"]

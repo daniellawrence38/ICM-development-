@@ -231,7 +231,7 @@ def test_tool_parameters_update_and_execute(pyt, world):
     a, lyr, gp, _layers = world
     pyt.arcpy = a
     t = pyt.CalculateExistingDemand()
-    assert t.label == "Calculate Existing Demand" and t.category == "Data"
+    assert t.label == "Calculate Existing Demand" and t.category == "4 Loads"
     ps = t.getParameterInfo()
     p = {x.name: x for x in ps}
     assert list(p) == ["gpkg", "zones_layer", "zone_field", "rcodes_layer", "rcode_field", "split_code",
@@ -251,6 +251,16 @@ def test_tool_parameters_update_and_execute(pyt, world):
     p["zones_layer"].value, p["rcodes_layer"].value = lyr["zones"], lyr["rcodes"]
     t.updateParameters(ps)
     assert p["zone_field"].value == "ZONE" and p["rcode_field"].value == "R_CODE_NO"
+    assert p["polygon_gap"].enabled and p["polygon_cell"].category == p["polygon_gap"].category == "Options"
+    p["polygon_cell"].value = 0.0                          # no polygons: the gap fill does not apply
+    t.updateParameters(ps)
+    assert not p["polygon_gap"].enabled
+    p["polygon_cell"].value = -1.0
+    t.updateMessages(ps)
+    assert p["polygon_cell"].message and "zero or more" in p["polygon_cell"].message
+    p["polygon_cell"].value, p["polygon_cell"].message = 5.0, None
+    t.updateParameters(ps)
+    assert p["polygon_gap"].enabled
     p["add_to_map"].value = False
     p["split_code"].value = list(pyt.DEMAND_SPLIT)[1]
     t.execute(ps, None)

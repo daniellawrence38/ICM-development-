@@ -4,6 +4,7 @@
 Layout inside the zip (extract anywhere, then add WWNet.pyt as a toolbox in Pro):
 
     WWNet-ArcGIS/WWNet.pyt
+    WWNet-ArcGIS/WWNet.<Tool>.pyt.xml         parameter help shown on hover in Pro (generated from wwnet_arcgis/tool_help.py)
     WWNet-ArcGIS/wwnet_arcgis/*.py            toolbox modules
     WWNet-ArcGIS/wwnet_shared/core/*.py            copy of the shared QGIS-free modules (no assistant)
     WWNet-ArcGIS/templates/schema.sql
@@ -35,6 +36,7 @@ Usage: python package.py [--cli path/to/wwnet.exe] [--vendor-dir vendor] [--out 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import shutil
 import sys
@@ -47,6 +49,15 @@ PLUGIN = REPO / "qgis_plugin" / "wwnet"
 TOP = "WWNet-ArcGIS"
 
 SHARED_STUB = '"""WWNet shared pure-Python modules (copied from qgis_plugin/wwnet by package.py)."""\n'
+
+
+def _tool_help():
+    """wwnet_arcgis/tool_help.py loaded by path (standard library only; no arcpy, no package import)."""
+    spec = importlib.util.spec_from_file_location("wwnet_tool_help", HERE / "wwnet_arcgis" / "tool_help.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def version() -> str:
@@ -83,6 +94,7 @@ def collect(cli: Path | None = None, vendor_dir: Path | None = None, python_only
     files: dict = {}
     files["WWNet.pyt"] = HERE / "WWNet.pyt"
     files["README.md"] = HERE / "README.md"
+    files.update(_tool_help().metadata_files(HERE / "WWNet.pyt"))   # WWNet.<Tool>.pyt.xml: parameter hover help
     for p in sorted((HERE / "wwnet_arcgis").glob("*.py")):
         files[f"wwnet_arcgis/{p.name}"] = p
     files["wwnet_shared/__init__.py"] = SHARED_STUB.encode()

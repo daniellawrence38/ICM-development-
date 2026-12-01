@@ -146,6 +146,7 @@ def _import_sewer_body(arcpy, msgs, imp, native, out_path, exists, overwrite, ac
                   "access chamber (inspection shafts are not skipped).")
         fmap = fmap.with_overrides(chamber_type="")
     si.prepare_projection(arcpy, msgs, sources)
+    si.report_definition_queries(msgs, sources)
     sewer_names = {n.lower() for n in si.layer_field_names(arcpy, sewer_layer)}
     if fmap.shape_length and fmap.shape_length.lower() not in sewer_names:
         fmap = fmap.with_overrides(shape_length="")          # optional diagnostic field absent: skip it
@@ -256,6 +257,7 @@ def import_pressure_data(arcpy, msgs: Messages, gpkg_path: str, ps_layer, main_l
         raise RuntimeError("Choose the pump station ID field.")
     with gpenv.quiet(arcpy):
         sewer_import.prepare_projection(arcpy, msgs, [("Pump stations", ps_layer), ("Pressure mains", main_layer)])
+        sewer_import.report_definition_queries(msgs, [("Pump stations", ps_layer), ("Pressure mains", main_layer)])
         for key, layer, label in (("ps", ps_layer, "Pump stations"), ("main", main_layer, "Pressure mains")):
             have = {n.lower() for n in sewer_import.layer_field_names(arcpy, layer)}
             for role, k, _l, _q in pi.FIELD_ROLES:
@@ -441,6 +443,7 @@ def calculate_existing_demand(arcpy, msgs: Messages, gpkg_path: str, zones_layer
     with gpenv.quiet(arcpy):
         sources = [("Zones", zones_layer)] + ([("R-Codes", rcodes_layer)] if rcodes_layer is not None else [])
         sewer_import.prepare_projection(arcpy, msgs, sources)
+        sewer_import.report_definition_queries(msgs, sources)
         zrows = di.read_polygons(arcpy, zones_layer, zone_field, "Zones", di.sewers_bbox(sewers, opts.max_distance_m),
                                  use_selected, msgs)
         if not zrows:

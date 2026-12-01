@@ -166,6 +166,15 @@ def test_selection_honoured(world):
     assert {r[0] for r in q(gp, "select ps_id from wwn_pump_stations")} == {"4567", "S0037310"}
 
 
+def test_definition_query_limits_extent_read(world):
+    """Nothing selected: the pump stations are read from the data source by extent, with the layer's query."""
+    a, lyr, gp, _ = world
+    lyr["ps"] = fa.make_layer("ps", "C:/d/ps", definition_query="SAP_ID = 'S0037310'")
+    run(a, lyr, gp)
+    assert q(gp, "select ps_id from wwn_pump_stations") == [("S0037310",)]
+    assert any("Pump stations: the layer's definition query is applied" in t for _, t in a.log)
+
+
 def test_main_selection_limits_chain(world):
     a, lyr, gp, _ = world
     lyr["main"] = fa.make_layer("main", "C:/d/main", selection=[1, 2])       # segment 3 not selected
