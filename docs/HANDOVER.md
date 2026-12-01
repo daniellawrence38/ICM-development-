@@ -4,7 +4,9 @@ Branch: **`main`** (default; the 2026-12-01 session's `ccr-ab35c1de-f7ofm2` is m
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 18 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
+**Start here: section 19 (ICM Exchange: Export To ICM writes TSV + a Ruby script that builds the ICM network and
+validates it, no ODIC; Import ICM Validation; branch `ccr-f34f04ee-mx6hsf`, NOT yet merged into `main`), then 18
+(sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
 UI review; 2026-12-01, branch `ccr-ab35c1de-f7ofm2`), then 17 (toolbox UI: toolsets, selection default, hover help;
 branch `ccr-a97eeae9-zf207v`), 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing
 demand from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge
@@ -894,3 +896,76 @@ Next (one step at a time):
    drawdown tests) not answered: factors use the register design flow until entered in Set Pump Run Hours.
 5. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace,
    ICM Waste Water / Trade Waste events).
+
+## 19. 2026-12-01 (session `ccr-f34f04ee-mx6hsf`): ICM Exchange (Ruby) import + validation
+
+User: "How can I use ruby scripts to improve this? I have access to icmexchange". Plan approved; user's scope choice:
+**import + validation** (runs / results / calibration loop later). Opus planned and orchestrated; three Sonnet agents in
+worktrees (A Python writer, B Ruby script + fake ICM, C validation tool + Self Test), Opus wrote the contract, packaging,
+the end-to-end test and docs, reviewed and cherry-picked. Python + Ruby only (no Rust): install = `wwnet-arcgis-update`
++ Update WWNet + right-click the toolbox > **Refresh** (new tool, new parameters).
+
+Why: ODIC needed saved `.cfg` mappings re-mapped for every new field, a fixed import order, an empty network (stale
+objects), and the user pasting validation errors into chat; the gdb write took 89-360 s of ArcGIS GP.
+
+**Contract: `docs/ICM_EXCHANGE.md`** (binding for both sides). Python decides every field name, unit and geometry;
+the Ruby script is generic (`ro[field] = value` per TSV column). Folder `<out>/<stem>_ICM_exchange/`: `manifest.tsv`,
+`hw_node / hw_head_discharge / hw_conduit / hw_pump / hw_subcatchment.tsv` (header `field:s|n|a`, blank = not set,
+`point_array` / `boundary_array` = space-separated coordinates), `wwnet_icm_import.rb` (copied from
+`arcgis_toolbox/icm_ruby/`), generated launcher `<stem>_ICM_import.rb` (constants WWNET_DATA / WWNET_DATABASE /
+WWNET_GROUP / WWNET_NETWORK, then `load`). Units: L/s -> m3/s for pump `discharge`, HD `discharge`, `trade_flow`,
+`additional_foul_flow` (`icm_export.EXCHANGE_UNITS`); widths mm, levels m, areas ha. `wwn_*` fields -> ICM user fields
+(`icm_export.ICM_USER_FIELDS`; conduit / pump `user_text_1` = WWNet id: Import ICM Validation relies on it). Conduit
+`shape` (gdb name `conduit_shape`). Boundary = largest part, one ring, no closing vertex.
+
+Built:
+- **Export To ICM** (`tools_impl.export_icm`, `icm_export.exchange_geometry / project_geometry / exchange_tables /
+  write_exchange / launcher_text`): parameters *ICM import method* (Both = default until verified in ICM / ICM
+  Exchange script = no gdb, no ICM CSVs / ODIC = as before), *ICM database* (optional; blank = warning, set it in the
+  launcher), *ICM model group* (WWNet); category "ICM Exchange", greyed out for ODIC. Geometry straight from the
+  GeoPackage (EPSG:7850); GDA94 via arcpy geometry `projectAs` (no GP tool). Delivery nodes placed as
+  `node_geometry_fn` without arcpy; GIS lines running against the flow reversed to US -> DS. Notes file section
+  "ICM Exchange (no ODIC)" with the command line and the user-field list.
+- **Ruby `icm_ruby/wwnet_icm_import.rb`** (Ruby 2.4 syntax, no require, never shells out): Exchange mode opens the
+  database, finds / creates the root model group, creates a NEW network `<stem> <date time>` (taken -> ` (2)`), one
+  transaction (tables in manifest order; a field ICM refuses is logged once and skipped; a refused row is logged and
+  the run goes on; HD points into blob `HDP_table`), totals of population / trade / additional foul flow vs the
+  manifest, `validate(nil)` -> `<stem>_ICM_validation.csv`, commit "WWNet export <stem>"; log `<stem>_ICM_import_log.txt`.
+  UI mode (Network > Run Ruby Script) fills the open network, no commit. Strict fake `tests/ruby/fake_icm.rb`
+  (field whitelist = contract) + `tests/test_icm_ruby.py`; `tests/test_icm_exchange_e2e.py` runs the real export
+  through the real script (demo, pump model with curve, demo_flows sub-catchments with polygons): no refused field /
+  row, counts and totals match.
+- **Import ICM Validation** (7 Export; `icm_validation.py`, `tools_impl.import_icm_validation`): validation CSV ->
+  `wwn_issues` source `icm` (replaces only its own rows) at the object's point from the GeoPackage (node; `<ps>_DEL`
+  -> wet well; link `US.suffix` via `hw_conduit.tsv` / `hw_pump.tsv` -> WWNet conduit / rising main midpoint; pump ->
+  its nodes; sub-catchment -> its node; else unresolved, listed); severity error / warning / info; preview; Issues
+  layer refreshed. Tolerant of ICM's object_type words (unknown). Tools: 27.
+- Self Test step "ICM Exchange files (demo)". Packaging: `icm_ruby/*.rb` in both bundles and the update zip (Update
+  WWNet writes them); packaging test: no shell-out in shipped Ruby; CI `ruby -c`.
+Tests: toolbox 484, shared core 234 + 1 skipped, pyflakes clean.
+
+**Unverified (guessed from the ICM Ruby API; the first real run settles them):** `WSApplication.open`,
+`find_root_model_object`, `new_model_object`, `children`, `mo.open`, `mo.commit`; field names (`point_array`,
+`boundary_array`, `HDP_table` + `head` / `discharge`, `user_text_n`, `user_number_n`, `shape`, roughness fields);
+native units (m3/s flows, mm widths); multi-part boundaries (largest part only); `validate` in UI mode and the
+attribute names of validation objects; whether Exchange opens a database ICM has open; ICMExchange.exe path and
+command-line syntax (`ICMExchange.exe script.rb`; some versions want an extra product argument such as `ICM` /
+`/ICM`); ICM's embedded Ruby version; Exchange licence on the work PC; the hard "cannot run .exe" rule (section 2) -
+ICMExchange.exe is part of the installed ICM, the user says they have access.
+
+### Where we stopped (next session starts here)
+
+Branch `ccr-f34f04ee-mx6hsf` pushed, not merged into `main` (no PR yet). Nothing installed or run in Pro / ICM.
+Next (one step at a time):
+1. In ICM: a one-line Ruby file `puts RUBY_VERSION` via Network > Run Ruby Script; and the path of `ICMExchange.exe`
+   in the ICM 2024.5 install folder. Confirms syntax level and the exe name.
+2. Install the update (or merge to main first), Refresh; Export To ICM on the demo / Self Test model with method Both
+   and a scratch database; run the launcher from a command prompt; paste the log (refused fields / rows) and compare
+   one conduit (width), one pump (discharge), one sub-catchment (trade flow, boundary) with the ODIC import of the
+   same export. Fix names / units in `icm_export` (and the contract + fake) as the log says.
+3. EdenHillv12 with the Exchange method; Import ICM Validation; compare with section 16's "16 ICM errors".
+4. Then make "ICM Exchange script" the default and trim the ODIC "map this field" notes.
+5. Later (agreed scope excludes it for now): Exchange creates Waste Water / Trade Waste events, runs a dry weather
+   simulation, exports per-pump run hours / starts and conduit peaks -> compare with Set Pump Run Hours (closes the
+   calibration loop; section 18 phase 2 as one wastewater profile per station).
+Sections 16-18 open items still stand.
