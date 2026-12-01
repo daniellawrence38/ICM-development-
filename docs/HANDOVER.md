@@ -744,6 +744,15 @@ right-click toolbox > Refresh (new parameters).
   Message "Sub-catchment boundaries: N land-use polygons, M circles of total_area (no polygon), K multi-part";
   warnings for stale polygons (node not exported -> re-run demand) and multi-part polygons. Notes updated.
 - Tests: shared core 232 + 1 skipped, toolbox 354, pyflakes clean.
+- **Labels** (user: "Labelling of the polygons is also important, ideally based on the r code or zone that it has
+  used to calculate population"): `demand.load_label` -> "R20" or "R20 78% / R40 22%" (by area, max 3 parts,
+  "/ +N more"); residential = the DS 50 R-code row used for population, non-residential = the dominant planning zone
+  name (`ld["zone_area"]`). Table columns `label`, `rcode` (largest residential code), `zone` (largest zone)
+  (older tables upgraded with ALTER TABLE); Pro layer labels on `$feature.label`; ICM field `wwn_label` (after
+  `wwn_rcodes`): the table label, else a fallback from the node's loads weighted by ADWF ("Commercial" /
+  "Industrial" / "manual ADWF" / "node load"). ICM labels by its own fields: notes tell the user to map wwn_label to
+  a user text field and label by it (menu name unverified). Offered (no answer): one ICM sub-catchment per node AND
+  code (~8,260 instead of 7,710) for exact per-code shapes. Tests: shared core 234 + 1 skipped, toolbox 359.
 - Unknown: whether ODIC accepts **multi-part** polygon boundaries (web search inconclusive) and whether the saved
   ODIC sub-catchment config takes the polygon class unchanged; `labelPoint` of a cursor-projected polygon in real Pro.
 
@@ -768,7 +777,8 @@ or recent drawdown tests.
 ### Where we stopped (next session starts here) — end of the 2026-12-01 (ccr-ab35c1de) session
 1. User installs the `wwnet-arcgis-update` artifact of this branch's tip (Update WWNet, Refresh toolbox), re-runs
    Calculate Existing Demand on EdenHillv12 (polygons on by default), checks the "Sub-catchment polygons" line and
-   the Land use sub-catchments layer, then Export To ICM + ODIC sub-catchment import from the polygon class: does ICM
-   take the boundaries, multi-part ones included? Paste the "Sub-catchment boundaries" line and any ICM errors.
+   the Land use sub-catchments layer (labels), then Export To ICM + ODIC sub-catchment import from the polygon class
+   (map wwn_label to a user text field): does ICM take the boundaries, multi-part ones included? Paste the
+   "Sub-catchment boundaries" line and any ICM errors.
 2. Pump run time calibration: build once the user has described / pasted the run time data (one step at a time).
 3. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace).
