@@ -80,6 +80,7 @@ CONNECTIVITY_FIELDS = [("kind", "TEXT"), ("node_id", "TEXT"), ("cause", "TEXT"),
 NEAREST_SEARCH_M = 50.0     # nearest other sewer reported within this distance of a dead end / outfall
 PS_NEAR_M = 50.0            # a dead end this close to a pump station with no wet well match: likely its inlet sewer
 FALSE_OUTFALL_M = 5.0       # a terminal outfall with a sewer it is not connected to this close: possible missed join
+OVERFLOW_NOTE = "overflow pipe"   # must equal importer.OVERFLOW_NOTE
 REPORT_LIMIT = 30           # dead ends / loops listed in the messages (all of them are in the CSV)
 HEAD_DISCHARGE_FIELDS = [("head_discharge_id", "TEXT"), ("head", "DOUBLE"), ("discharge", "DOUBLE")]
 # One foul sub-catchment per loaded node (all WWNet loads on that node: land-use LU-* rows, other sub-catchments,
@@ -537,7 +538,12 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
     ps_unmatched: [(ps_id, (x, y))] pump stations with no wet well on a gravity sewer; a dead end within
     PS_NEAR_M of one is probably that station's inlet sewer and is reported as such."""
     by_id = {n["node_id"]: n for n in nodes}
+
+    def is_ovf(lk):
+        return lk.get("wwn_link_kind") == "gravity" and OVERFLOW_NOTE in (lk.get("notes") or "")
+
     down, up, bad = {}, {}, []
+    upl = {}                                     # ds node -> [(us node, link)]
     for lk in links:
         u, d = lk["us_node_id"], lk["ds_node_id"]
         if u not in by_id or d not in by_id:
@@ -545,14 +551,27 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
             continue
         down.setdefault(u, []).append(d)
         up.setdefault(d, []).append(u)
+        upl.setdefault(d, []).append((u, lk))
     outfalls = sorted(nid for nid, n in by_id.items() if n["node_type"] == "Outfall")
     outlet = {o: o for o in outfalls}
+    # phase 1: every route except overflow pipes (they carry flow only when the pumps fail)
     q = deque(outfalls)
     while q:
         v = q.popleft()
-        for u in up.get(v, ()):
+        for u, lk in upl.get(v, ()):
+            if u not in outlet and not is_ovf(lk):
+                outlet[u] = outlet[v]
+                q.append(u)
+    # phase 2: from everything reached, now also through overflow pipes, to the nodes phase 1 missed
+    phase1 = set(outlet)
+    ovf_entry = {}                               # phase 2 node -> the overflow pipe its route leaves through
+    q = deque(outlet)
+    while q:
+        v = q.popleft()
+        for u, lk in upl.get(v, ()):
             if u not in outlet:
                 outlet[u] = outlet[v]
+                ovf_entry[u] = lk if is_ovf(lk) else ovf_entry.get(v)
                 q.append(u)
     unc = sorted(nid for nid in by_id if nid not in outlet)
     isolated = [nid for nid in unc if nid not in down and nid not in up]
@@ -597,9 +616,18 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
 
     sewers = [lk for lk in links if gravity(lk)]
     per_sink, per_outfall = {}, {}
+    ovf_only, ovf_sewers = [], {}                # sewers reached only through an overflow; per overflow pipe id
     for lk in sewers:
         d = lk["ds_node_id"]
         if d in outlet:
+            if is_ovf(lk):
+                continue
+            if d not in phase1:
+                ovf_only.append(lk)
+                e = ovf_entry.get(d)
+                if e is not None:
+                    ovf_sewers.setdefault(e.get("wwn_conduit_id") or e.get("conduit_id"), [e, 0])[1] += 1
+                continue
             per_outfall[outlet[d]] = per_outfall.get(outlet[d], 0) + 1
         elif d in sink_of:
             per_sink[sink_of[d]] = per_sink.get(sink_of[d], 0) + 1
@@ -664,6 +692,16 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
         out_rows.append({"kind": "outfall", "node_id": o, "cause": reason, "sewers": per_outfall.get(o, 0),
                          "nearest_sewer": cid, "nearest_m": _r(dist, 2), "nearest_ps": None, "nearest_ps_m": None,
                          "x": _r(p[0]) if p else None, "y": _r(p[1]) if p else None})
+    ovf_rows = []
+    for oid, (e, cnt) in sorted(ovf_sewers.items(), key=lambda t: (-t[1][1], str(t[0]))):
+        nid = e["us_node_id"]
+        p = node_xy.get(nid)
+        ovf_rows.append({"kind": "overflow_only", "node_id": nid, "sewers": cnt, "nearest_sewer": None,
+                         "nearest_m": None, "nearest_ps": None, "nearest_ps_m": None,
+                         "cause": f"{cnt} sewer(s) reach an outfall only through overflow pipe {oid} (MAINTYPE O / OS): "
+                                  "their pump station / downstream sewer is not connected",
+                         "x": _r(p[0]) if p else None, "y": _r(p[1]) if p else None})
+    rows += ovf_rows
     for nid in isolated:
         p = node_xy.get(nid)
         cause = "no link attached" + (f" (its only link goes to {bad_out[nid][0]}, not in the export)"
@@ -676,7 +714,8 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
     # per-row fields
     for nid, n in by_id.items():
         if nid in outlet:
-            n["wwn_outfall"], n["wwn_connectivity"] = outlet[nid], "ok"
+            n["wwn_outfall"] = outlet[nid]
+            n["wwn_connectivity"] = "ok" if nid in phase1 else "via overflow only"
         elif nid in sink_of:
             n["wwn_outfall"] = ""
             n["wwn_connectivity"] = ("no outfall: closed loop at " if sink_of[nid] in loop_of
@@ -690,7 +729,9 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
             lk["wwn_outfall"] = ""
             lk["wwn_connectivity"] = f"not imported by ICM: node {u if u not in by_id else d} not in the export"
         elif d in outlet:
-            lk["wwn_outfall"], lk["wwn_connectivity"] = outlet[d], "ok"
+            lk["wwn_outfall"] = outlet[d]
+            lk["wwn_connectivity"] = ("overflow pipe" if is_ovf(lk)
+                                      else "ok" if d in phase1 else "via overflow only")
         else:
             lk["wwn_outfall"] = ""
             lk["wwn_connectivity"] = ("no outfall: closed loop at " if sink_of.get(d) in loop_of
@@ -699,6 +740,12 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
     n_ok = sum(1 for lk in sewers if lk["ds_node_id"] in outlet)
     msg = [f"Connectivity (downstream along each link to an Outfall, as ICM checks it): {n_ok} of {len(sewers)} "
            f"gravity sewer(s) reach an outfall" + ("." if n_ok == len(sewers) else f"; {len(sewers) - n_ok} do not.")]
+    if ovf_only:
+        oids = [str(k) for k in ovf_sewers]
+        onodes = [e["us_node_id"] for e, _ in ovf_sewers.values()]
+        msg.append(f"{len(ovf_only)} gravity sewer(s) reach an outfall ONLY through an overflow pipe (MAINTYPE O / OS), "
+                   f"i.e. their pump station / downstream sewer is not connected: overflow pipe(s) {_ids(oids, 10)}, "
+                   f"at node(s) {_ids(onodes, 10)}.")
     if places:
         msg.append(f"No outfall downstream at {len(dead)} dead end(s) and {len(loops)} closed loop(s); sewers "
                    "upstream of each, most first" + (f" (first {REPORT_LIMIT}; all in the connectivity CSV)"
@@ -728,7 +775,9 @@ def connectivity(nodes: list, links: list, node_xy: dict, lines: dict, ends: dic
                    f"to within {FALSE_OUTFALL_M:g} m (missed join, or a sewer digitised the wrong way): "
                    + "; ".join(f"{o} ({n} sewer(s), {cid} at {d:.1f} m)" for o, n, cid, d in false_out[:15])
                    + (" ..." if len(false_out) > 15 else ""))
-    return {"lines": msg, "rows": rows, "sewers": len(sewers), "sewers_ok": n_ok, "dead_ends": dead,
+    return {"lines": msg, "rows": rows, "sewers": len(sewers), "sewers_ok": n_ok,
+            "sewers_overflow_only": len(ovf_only), "overflow_pipes": sum(1 for lk in sewers if is_ovf(lk)),
+            "dead_ends": dead,
             "loops": loops, "isolated": isolated, "bad_links": len(bad), "false_outfalls": [t[0] for t in false_out]}
 
 

@@ -288,3 +288,44 @@ def test_full_export_keeps_overflow_pipes(demo_gpkg):
     d = icm_export.build(demo_gpkg)
     assert "POV" in _by(d["conduits"], "wwn_conduit_id") and "TK" in _by(d["nodes"], "node_id")
     assert not any("overflow pipe(s) not exported" in w for w in d["warnings"])
+
+
+def test_overflow_route_shorter_than_pumped_route_is_not_reported(demo_gpkg):
+    _overflow_tank(demo_gpkg)                   # POV: WW -> TK, TK is a terminal Outfall one link away
+    d = icm_export.build(demo_gpkg)
+    cn = d["connectivity"]
+    assert cn["sewers_overflow_only"] == 0 and cn["overflow_pipes"] == 1 and cn["sewers_ok"] == cn["sewers"]
+    links, nodes = _by(d["conduits"], "wwn_conduit_id"), _by(d["nodes"], "node_id")
+    assert links["POV"]["wwn_connectivity"] == "overflow pipe" and links["POV"]["wwn_outfall"] == "TK"
+    assert links["P08"]["wwn_outfall"] == "OUT1" and links["P08"]["wwn_connectivity"] == "ok"
+    assert nodes["WW"]["wwn_outfall"] == "OUT1" and nodes["WW"]["wwn_connectivity"] == "ok"
+    assert not any("ONLY through an overflow pipe" in x for x in cn["lines"])
+    assert not any(r["kind"] == "overflow_only" for r in cn["rows"])
+    per = _by([r for r in cn["rows"] if r["kind"] == "outfall"], "node_id")
+    assert per["OUT1"]["sewers"] == 12 and per["TK"]["sewers"] == 0
+
+
+def test_overflow_only_route_is_reported(demo_gpkg):
+    _overflow_tank(demo_gpkg)
+    _edit(demo_gpkg, "DELETE FROM wwn_pump_stations", "DELETE FROM wwn_rising_mains")
+    d = icm_export.build(demo_gpkg)
+    cn = d["connectivity"]
+    links, nodes = _by(d["conduits"], "wwn_conduit_id"), _by(d["nodes"], "node_id")
+    assert links["POV"]["wwn_connectivity"] == "overflow pipe"
+    assert links["P08"]["wwn_connectivity"] == "via overflow only" and links["P08"]["wwn_outfall"] == "TK"
+    assert nodes["WW"]["wwn_connectivity"] == "via overflow only"
+    assert cn["sewers_overflow_only"] >= 1 and cn["sewers_ok"] == cn["sewers"]
+    line = next(x for x in cn["lines"] if "ONLY through an overflow pipe" in x)
+    assert line.startswith(f"{cn['sewers_overflow_only']} gravity sewer(s) reach an outfall ONLY through")
+    assert "overflow pipe(s) POV, at node(s) WW" in line and cn["lines"].index(line) == 1
+    row = next(r for r in cn["rows"] if r["kind"] == "overflow_only")
+    assert row["node_id"] == "WW" and row["sewers"] == cn["sewers_overflow_only"]
+    per = _by([r for r in cn["rows"] if r["kind"] == "outfall"], "node_id")
+    assert per["TK"]["sewers"] == 0
+
+
+def test_no_overflow_pipes_leaves_counts_unchanged(demo_gpkg):
+    cn = icm_export.build(demo_gpkg)["connectivity"]
+    assert cn["sewers_overflow_only"] == 0 and cn["overflow_pipes"] == 0
+    assert not any(r["kind"] == "overflow_only" for r in cn["rows"])
+    assert len(cn["lines"]) == 2
