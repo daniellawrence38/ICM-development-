@@ -738,6 +738,99 @@ class JoinDanglingEnds(_Tool):
 
 # ---------------------------------------------------------------------- Analysis
 
+class CalibratePumpRunTimes(_Tool):
+    label = "Calibrate Pump Run Times"
+    description = ("Calibrate the model's pump station catchments against measured pump run hours (entered per "
+                   "station with Set Pump Run Hours). Over a dry day the pumped volume equals the inflow volume, so "
+                   "measured inflow = run hours per day x duty pump rate / 24, whatever the diurnal pattern. For "
+                   "every pump station the tool reports the modelled run hours (from the same ADWF Export To ICM "
+                   "uses, including flow pumped in from upstream stations) and, where hours were entered, the flow "
+                   "factor of the station's own catchment (measured local inflow / modelled local inflow, upstream "
+                   "stations' measured pumping removed). Results go to the Pump station calibration layer.")
+    category = "Analysis"
+
+    def getParameterInfo(self):
+        return [_model_param("WWNet model (existing GeoPackage)"),
+                _p("preview", "Preview only (write nothing to the model)", "GPBoolean", required=False,
+                   default=False, category="Options"),
+                _p("add_to_map", "Add / refresh layer on map", "GPBoolean", required=False, default=True,
+                   category="Options"),
+                _p("factor_min", "Flag factors below", "GPDouble", required=False, default=0.6, category="Options"),
+                _p("factor_max", "Flag factors above", "GPDouble", required=False, default=1.5, category="Options"),
+                _model_out()]
+
+    def run(self, p, msgs):
+        path = p.text("gpkg")
+        impl.calibrate_pump_run_times(arcpy, msgs, path, p.num("factor_min", 0.6), p.num("factor_max", 1.5),
+                                      p.flag("preview"), p.flag("add_to_map", True))
+        return path
+
+
+class SetPumpRunHours(_Tool):
+    label = "Set Pump Run Hours"
+    description = ("Enter the measured typical dry-day run hours per day of a pump station (from SCADA), and "
+                   "optionally its measured duty pump rate. The tool then shows the station's modelled and measured "
+                   "run hours, the measured and modelled local inflow and the flow factor, and refreshes the Pump "
+                   "station calibration layer. Choose a station already entered to see and change its values. "
+                   "Calibrate Pump Run Times reports every station.")
+    category = "Data"
+
+    def getParameterInfo(self):
+        return [_model_param("WWNet model (existing GeoPackage)"),
+                _p("station", "Pump station", "GPString", values=[]),
+                _p("hours", "Run hours per day (typical dry day)", "GPDouble", required=False),
+                _p("rate", "Measured pump rate (L/s; blank = the model's duty rate)", "GPDouble", required=False,
+                   category="Options"),
+                _p("notes", "Notes (e.g. period, source)", "GPString", required=False, category="Options"),
+                _p("remove", "Remove this station's entry", "GPBoolean", required=False, default=False,
+                   category="Options"),
+                _model_out()]
+
+    def update(self, p):
+        stations = []
+        if p.val("gpkg") is not None:
+            try:
+                stations = _pumpdata.list_stations(p.text("gpkg"))
+            except Exception:  # noqa: BLE001
+                stations = []
+        station = p["station"]
+        if p.fresh("gpkg") or (p.val("gpkg") and not station.filter.list):
+            station.filter.list = [_station_label(s) for s in stations]
+            if station.value is not None and _station_id(station.valueAsText) not in [s["ps_id"] for s in stations]:
+                station.value = None
+        if station.value is None or station.hasBeenValidated:
+            return
+        from wwnet_arcgis import calibration as _cal
+        try:
+            entry = _cal.read_measured(p.text("gpkg")).get(_station_id(station.valueAsText))
+        except Exception:  # noqa: BLE001
+            entry = None
+        p["hours"].value = entry["hours"] if entry else None
+        p["rate"].value = entry["rate_lps"] if entry else None
+        p["notes"].value = entry["notes"] if entry else None
+        p["remove"].value = False
+
+    def updateMessages(self, parameters):
+        p = _Params(parameters)
+        hours, rate = p["hours"], p["rate"]
+        if hours.value is not None and not 0 < float(hours.value) <= 24:
+            hours.setErrorMessage("Run hours per day must be above 0 and at most 24.")
+        if rate.value is not None and not float(rate.value) > 0:
+            rate.setErrorMessage("The pump rate must be above 0 L/s.")
+        if hours.value is None and not p.flag("remove"):
+            hours.setWarningMessage("Enter the run hours per day, or tick 'Remove this station's entry'.")
+
+    def run(self, p, msgs):
+        path = p.text("gpkg")
+        remove = p.flag("remove")
+        if p.val("hours") is None and not remove:
+            msgs.warn("ERROR: enter the run hours per day (or tick 'Remove this station's entry').")
+            return path
+        impl.set_pump_run_hours(arcpy, msgs, path, _station_id(p.text("station")), p.num("hours"), p.num("rate"),
+                                p.text("notes"), remove)
+        return path
+
+
 class CheckModel(_Tool):
     label = "Check Model"
     description = ("Check the model's topology and data (inverts, grades, connectivity, loads). Issues are listed "
@@ -1023,9 +1116,9 @@ class Toolbox(object):
         self.tools = [NewModel, AddModelToMap, ModelSettings, JoinDanglingEnds,
                       ImportNetworkData, ImportSewerData, ImportPressureData, SetPumpStationData, ImportPumpStationData,
                       CalculateExistingDemand,
-                      ImportDiurnalProfile, AssignProfile,
+                      SetPumpRunHours, ImportDiurnalProfile, AssignProfile,
                       ExportToICM,
-                      CheckModel, RunDesign, RunSimulation, Trace,
+                      CheckModel, RunDesign, RunSimulation, CalibratePumpRunTimes, Trace,
                       ShowSimulationRun, CompareSimulationRuns, PlotHydrograph,
                       PipeCapacity,
                       VerifySetup, SelfTest, UpdateWWNet]

@@ -342,9 +342,9 @@ def test_pyt_tools_parameters_and_categories(fake_arcpy):
     tools = {t().label: t() for t in tb.tools}
     assert list(tools) == ["New Model", "Add Model To Map", "Model Settings", "Join Dangling Sewer Ends",
                            "Import Network Data", "Import Sewer Data", "Import Pressure Data", "Set Pump Station Data",
-                           "Import Pump Station Data", "Calculate Existing Demand", "Import Diurnal Profile", "Assign Profile", "Export To ICM",
+                           "Import Pump Station Data", "Calculate Existing Demand", "Set Pump Run Hours", "Import Diurnal Profile", "Assign Profile", "Export To ICM",
                            "Check Model", "Run Design",
-                           "Run Simulation", "Trace", "Show Simulation Run", "Compare Simulation Runs",
+                           "Run Simulation", "Calibrate Pump Run Times", "Trace", "Show Simulation Run", "Compare Simulation Runs",
                            "Plot Hydrograph", "Pipe Capacity", "Verify Setup", "Self Test", "Update WWNet"]
     assert {t.category for t in tools.values()} == {"Model", "Data", "Analysis", "Results", "Calculators", "Setup"}
     for t in tools.values():

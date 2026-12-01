@@ -12,7 +12,7 @@ import os
 
 import sqlite3
 
-from . import (capacity, engine, gpenv, gpkg, maplayers, pressure_import, pump_register, pumpdata, shared,
+from . import (calibration, capacity, engine, gpenv, gpkg, maplayers, pressure_import, pump_register, pumpdata, shared,
                sewer_import, symbology, vendor)
 from .messages import Messages
 
@@ -501,6 +501,103 @@ def calculate_existing_demand(arcpy, msgs: Messages, gpkg_path: str, zones_layer
         except Exception as exc:  # noqa: BLE001
             msgs.warn(f"Could not add the {di.LAND_USE_TITLE} layer to the map: {exc}")
     return res
+
+
+def _calibrate(msgs: Messages, gpkg_path: str, factor_min=None, factor_max=None, only: str | None = None):
+    """Catchments + calibration over every stored entry; the station lines (all, or just `only`) and totals are
+    printed. Returns (cat, result) or None after an "ERROR:" warning."""
+    if not gpkg_path or not os.path.isfile(gpkg_path):
+        msgs.warn(f"ERROR: model GeoPackage not found: {gpkg_path}")
+        return None
+    cat = calibration.catchments(gpkg_path)
+    if not cat["stations"]:
+        msgs.warn("ERROR: the model has no pump stations (Import Pressure Data / Import Pump Station Data first).")
+        return None
+    measured = calibration.read_measured(gpkg_path)
+    result = calibration.calibrate(cat, measured, {"factor_min": factor_min, "factor_max": factor_max})
+    for w in result["warnings"]:
+        msgs.warn(w)
+    for is_warn, text in calibration.lines(cat, result, only):
+        (msgs.warn if is_warn else msgs.info)(text)
+    return cat, result
+
+
+def _write_calibration(arcpy, msgs: Messages, gpkg_path: str, result: dict, add_to_map: bool) -> bool:
+    try:
+        calibration.write_result(gpkg_path, result["rows"])
+    except sqlite3.OperationalError as exc:
+        if _warn_if_locked(msgs, exc):
+            return False
+        raise
+    if add_to_map:
+        try:
+            with gpenv.quiet(arcpy):
+                maplayers.ensure_layer(arcpy, gpkg_path, calibration.TABLE, msgs)
+        except Exception as exc:  # noqa: BLE001
+            msgs.warn(f"Could not add the {calibration.TITLE} layer to the map: {exc}")
+    return True
+
+
+def calibrate_pump_run_times(arcpy, msgs: Messages, gpkg_path: str, factor_min: float | None = None,
+                             factor_max: float | None = None, preview: bool = False, add_to_map: bool = True):
+    """Compare modelled with measured daily pump run hours per station (entered with Set Pump Run Hours) and derive
+    a flow factor for each station's LOCAL catchment (see calibration.py). Over a dry day pumped volume = inflow
+    volume, so measured inflow = run hours x duty pump rate / 24. Every station is printed (entered or not).
+    `preview` writes nothing. Returns {'cat', 'result'}, or None after an "ERROR:" warning."""
+    out = _calibrate(msgs, gpkg_path, factor_min, factor_max)
+    if out is None:
+        return None
+    cat, result = out
+    for text in calibration.summary_lines(result):
+        msgs.info(text)
+    if not result["summary"]["with_data"]:
+        msgs.info("No measured run hours entered yet: use Set Pump Run Hours to enter them per station.")
+    if preview:
+        msgs.info("Preview only: untick 'Preview only' to write the Pump station calibration layer.")
+        return {"cat": cat, "result": result}
+    if not _write_calibration(arcpy, msgs, gpkg_path, result, add_to_map):
+        return None
+    msgs.info(f"Wrote {len(result['rows'])} station(s) to the {calibration.TITLE} layer.")
+    return {"cat": cat, "result": result}
+
+
+def set_pump_run_hours(arcpy, msgs: Messages, gpkg_path: str, ps_id: str, hours=None, rate_lps=None, notes=None,
+                       remove: bool = False, add_to_map: bool = True):
+    """Enter (or remove) a station's measured typical dry-day run hours per day, then print its comparison line
+    and refresh the Pump station calibration layer. Data errors are an "ERROR:" warning (None returned)."""
+    if not gpkg_path or not os.path.isfile(gpkg_path):
+        msgs.warn(f"ERROR: model GeoPackage not found: {gpkg_path}")
+        return None
+    try:
+        if remove:
+            had = calibration.clear_measured(gpkg_path, ps_id)
+            msgs.info(f"{ps_id}: measured run hours removed." if had else f"{ps_id}: no measured run hours were "
+                      "stored; nothing removed.")
+        else:
+            calibration.set_measured(gpkg_path, ps_id, hours, rate_lps, notes)
+            msgs.info(f"{ps_id}: measured run hours {float(hours):g} h/day stored"
+                      + (f" with a measured pump rate of {float(rate_lps):g} L/s" if rate_lps else "") + ".")
+    except ValueError as exc:
+        msgs.warn(f"ERROR: {exc}")
+        return None
+    except sqlite3.OperationalError as exc:
+        if _warn_if_locked(msgs, exc):
+            return None
+        raise
+    out = _calibrate(msgs, gpkg_path, only=ps_id)
+    if out is None:
+        return None
+    cat, result = out
+    row = next((r for r in result["rows"] if r["ps_id"] == ps_id), None)
+    st = cat["stations"].get(ps_id)
+    if st:
+        if st["upstream"]:
+            msgs.info(f"{ps_id} is fed by: {', '.join(st['upstream'])}.")
+        if st["downstream"]:
+            msgs.info(f"{ps_id} pumps to: {st['downstream']}.")
+    if not _write_calibration(arcpy, msgs, gpkg_path, result, add_to_map):
+        return None
+    return {"cat": cat, "result": result, "row": row}
 
 
 def _table_lines(header: tuple, rows: list) -> list:
