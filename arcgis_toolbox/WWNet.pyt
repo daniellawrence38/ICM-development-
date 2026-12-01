@@ -451,7 +451,7 @@ class ImportPressureData(_Tool):
         params = [_model_param("WWNet model (existing GeoPackage)"), ps, mn,
                   _p("use_selected", "Use selected features only", "GPBoolean", required=False, default=True),
                   _p("add_to_map", "Add / refresh layers on map", "GPBoolean", required=False, default=True),
-                  _p("search", "Search distance pump station to main end / wet well (m)", "GPDouble",
+                  _p("search", "Rising main search distance (m): pump station to the start of its pressure main", "GPDouble",
                      required=False, default=30.0, category="Options"),
                   _p("snap", "Snap tolerance between main segments (m)", "GPDouble", required=False, default=1.0,
                      category="Options"),
