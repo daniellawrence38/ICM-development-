@@ -42,18 +42,25 @@ def test_land_use_loading_reaches_icm_with_the_engine_flow(td_world, tmp_path):
     res = [x for x in rows if x["wwn_residential_ha"]]
     assert res and all(x["population"] > 0 and x["wastewater_profile"] == 1 for x in res)
     assert all(x["contributing_area"] == 0 and x["connectivity"] == 100 and x["system_type"] == "foul" for x in rows)
-    # geodatabase polygon table (circles here: no land-use polygon table), CSV with x / y = the node location
+    # geodatabase polygon table: the land-use polygons Calculate Existing Demand wrote (circles for any loaded node
+    # without one); CSV x / y = the polygon's label point, else the node location
     gdb = r["gdb"]
     fc = a.memory[os.path.join(gdb, "ICM_Subcatchments")]
     assert fc["geom"] == "POLYGON" and [f for f, _ in fc["fields"]] == [f for f, _ in icm_export.SUBCATCHMENT_FIELDS]
     assert len(fc["rows"]) == len(rows) and all(row["SHAPE@"] is not None for row in fc["rows"])
+    polys = {n for (n,) in q(gp, "SELECT node_id FROM wwn_land_use_catchments")}
+    assert polys and polys <= {x["node_id"] for x in rows}
+    assert r["boundaries"]["polygons"] == len(polys) and r["boundaries"]["stale"] == 0
+    shapes = {row["subcatchment_id"]: row["SHAPE@"] for row in fc["rows"]}
     with open(r["nodes_csv"], newline="") as fh:
         node_xy = {n["node_id"]: (float(n["x"]), float(n["y"])) for n in csv.DictReader(fh)}
     with open(r["subcatchments_csv"], newline="") as fh:
         sc = list(csv.DictReader(fh))
     assert len(sc) == len(rows)
     for x in sc:
-        assert (float(x["x"]), float(x["y"])) == pytest.approx(node_xy[x["node_id"]], abs=1e-3)
+        lp = shapes[x["node_id"]].labelPoint
+        want = (lp.X, lp.Y) if x["node_id"] in polys else node_xy[x["node_id"]]
+        assert (float(x["x"]), float(x["y"])) == pytest.approx(want, abs=1e-3)
     notes = open(r["notes"], encoding="utf-8").read()
     for word in ("Sub-catchment table", "per capita flow 180 l/hd/d", "Trade Waste event", "contributing_area = 0",
                  "then sub-catchments", "set the ODIC unit to l/s"):
