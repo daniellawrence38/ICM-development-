@@ -111,6 +111,17 @@ def style_land_use(layer):
         pass
 
 
+def style_land_use_catchments(layer):
+    """Calculate Existing Demand sub-catchment polygons: hollow, thin dark outline (distinct from the fill)."""
+    sym = layer.symbology
+    sym.updateRenderer("SimpleRenderer")
+    symbol = sym.renderer.symbol
+    symbol.color = {"RGB": [0, 0, 0, 0]}
+    symbol.outlineColor = {"RGB": _style().rgb("#1b3a5c") + [100]}
+    symbol.outlineWidth = 0.75
+    layer.symbology = sym
+
+
 def style_pump_stations(layer):
     _simple(layer, _style().PUMP_STATION, size=10)
 
@@ -162,7 +173,8 @@ _STYLERS = {"wwn_nodes": style_nodes, "wwn_conduits": style_conduits, "wwn_subca
             "wwn_pump_stations": style_pump_stations, "wwn_rising_mains": style_rising_mains,
             "wwn_results_conduits": style_results, "wwn_sim_conduit_results": style_sim,
             "wwn_sim_node_results": style_sim_nodes, "wwn_sim_compare": style_compare,
-            "wwn_issues": style_issues, "sim_pumps": style_sim_pumps, "wwn_land_use": style_land_use}
+            "wwn_issues": style_issues, "sim_pumps": style_sim_pumps, "wwn_land_use": style_land_use,
+            "wwn_land_use_catchments": style_land_use_catchments}
 
 
 def apply(table: str, layer, msgs):

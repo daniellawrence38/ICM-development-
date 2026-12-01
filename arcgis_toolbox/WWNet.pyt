@@ -680,7 +680,16 @@ class CalculateExistingDemand(_Tool):
                    "counting)", "GPBoolean", required=False, default=True, category="Options"),
                 _p("config", "Zone rules (TOML, blank = bundled dplh_land_use.toml)", "DEFile", required=False,
                    filetype=["toml"], category="Options"),
+                _p("polygon_cell", "Sub-catchment polygon cell size (m; 0 = no polygons)", "GPDouble",
+                   required=False, default=5.0, category="Options"),
+                _p("polygon_gap", "Sub-catchment polygon gap fill (m)", "GPDouble", required=False,
+                   default=10.0, category="Options"),
                 _model_out()]
+
+    def updateMessages(self, parameters):
+        for p in parameters:
+            if p.name in ("polygon_cell", "polygon_gap") and p.value is not None and float(p.value) < 0:
+                p.setErrorMessage("Must be zero or more.")
 
     def update(self, p):
         from wwnet_arcgis import demand_import as di
@@ -701,7 +710,8 @@ class CalculateExistingDemand(_Tool):
             DEMAND_GROUND.get(p.text("ground", "Dry ground"), "dry"),
             DEMAND_REGION.get(p.text("region", "From the model location"), "auto"), p.flag("replace_cp", True),
             p.text("config"), p.flag("preview"), p.flag("add_to_map", True),
-            DEMAND_SPLIT.get(p.text("split_code", ""), "lower"))
+            DEMAND_SPLIT.get(p.text("split_code", ""), "lower"), p.num("polygon_cell", 5.0),
+            p.num("polygon_gap", 10.0))
         return path
 
 

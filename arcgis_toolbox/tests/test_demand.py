@@ -236,9 +236,11 @@ def test_tool_parameters_update_and_execute(pyt, world):
     p = {x.name: x for x in ps}
     assert list(p) == ["gpkg", "zones_layer", "zone_field", "rcodes_layer", "rcode_field", "split_code",
                        "use_selected", "preview",
-                       "add_to_map", "max_distance", "ground", "region", "replace_cp", "config", "out_gpkg"]
+                       "add_to_map", "max_distance", "ground", "region", "replace_cp", "config", "polygon_cell",
+                       "polygon_gap", "out_gpkg"]
     assert p["zone_field"].parameterDependencies == ["zones_layer"]
     assert p["rcode_field"].parameterDependencies == ["rcodes_layer"]
+    assert p["polygon_cell"].value == 5.0 and p["polygon_gap"].value == 10.0
     assert p["max_distance"].value == 150.0 and p["replace_cp"].value is True and p["preview"].value is False
     assert p["ground"].filter.list == list(pyt.DEMAND_GROUND) and p["region"].filter.list == list(pyt.DEMAND_REGION)
     assert p["split_code"].filter.list == list(pyt.DEMAND_SPLIT) and p["split_code"].value.startswith("Lower")
@@ -258,3 +260,57 @@ def test_tool_parameters_update_and_execute(pyt, world):
     codes = {r[0] for r in q(gp, "SELECT rcode FROM wwn_subcatchments WHERE subcatchment_id LIKE 'LU-%' "
                                  "AND land_use='residential'")}
     assert "R40" in codes and "R20" not in codes
+
+
+# ------------------------------------------------------------------ sub-catchment polygons (wwn_land_use_catchments)
+
+CATCH_COLS = ["fid", "geom", "node_id", "area_ha", "loaded_ha", "adwf_lps", "parts", "label_x", "label_y", "run_at"]
+
+
+def test_catchment_table_contract_and_rewrite(world):
+    a, lyr, gp, _layers = world
+    res = run(a, lyr, gp)
+    assert res.catchments
+    cols = [r[1] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")]
+    assert cols == CATCH_COLS
+    types = {r[1]: r[2] for r in q(gp, "PRAGMA table_info(wwn_land_use_catchments)")}
+    assert types["geom"] == "MULTIPOLYGON" and types["node_id"] == "TEXT" and types["parts"] == "INTEGER"
+    assert q(gp, "SELECT data_type, identifier, srs_id FROM gpkg_contents WHERE table_name="
+                 "'wwn_land_use_catchments'") == [("features", "Land use sub-catchments", 7850)]
+    assert q(gp, "SELECT column_name, geometry_type_name, srs_id FROM gpkg_geometry_columns WHERE table_name="
+                 "'wwn_land_use_catchments'") == [("geom", "MULTIPOLYGON", 7850)]
+    rows = q(gp, "SELECT node_id, area_ha, loaded_ha, adwf_lps, parts, label_x, label_y, run_at, geom "
+                 "FROM wwn_land_use_catchments")
+    assert {r[0] for r in rows} == {c["node_id"] for c in res.catchments} and len(rows) == len(res.catchments)
+    lu_nodes = {s["outlet_node_id"] for s in res.subcatchments}
+    assert {r[0] for r in rows} == lu_nodes
+    assert sum(r[3] for r in rows) == pytest.approx(res.totals["adwf_total_lps"], abs=1e-3)
+    env = {r[0]: di._blob_env(r[8]) for r in rows}
+    assert all(e is not None for e in env.values()) and all(r[8][:2] == b"GP" for r in rows)
+    for r in rows:
+        assert env[r[0]][0] <= r[5] <= env[r[0]][2] and env[r[0]][1] <= r[6] <= env[r[0]][3]
+        assert r[4] >= 1 and r[1] > 0 and r[7]
+    box = q(gp, "SELECT min_x, min_y, max_x, max_y FROM gpkg_contents WHERE table_name='wwn_land_use_catchments'")[0]
+    assert box[0] == pytest.approx(min(e[0] for e in env.values()))
+    # second run: rows replaced, not duplicated
+    assert run(a, lyr, gp) is not None
+    assert len(q(gp, "SELECT fid FROM wwn_land_use_catchments")) == len(rows)
+    # cell size 0: no polygons and the table is emptied, loads unchanged
+    res0 = run(a, lyr, gp, polygon_cell=0)
+    assert res0.catchments == []
+    assert q(gp, "SELECT count(*) FROM wwn_land_use_catchments")[0][0] == 0
+    assert res0.totals["adwf_total_lps"] == pytest.approx(res.totals["adwf_total_lps"])
+    assert any("Sub-catchment polygons" in t for _, t in a.log)
+
+
+def test_catchments_not_written_in_preview_and_layer_added(world):
+    a, lyr, gp, _layers = world
+    run(a, lyr, gp, preview=True)
+    assert not q(gp, "SELECT name FROM sqlite_master WHERE name='wwn_land_use_catchments'")
+    run(a, lyr, gp, add_to_map=True, polygon_cell=10, polygon_gap=0)
+    assert any(p.endswith("main.wwn_land_use_catchments") for _k, p in a.added)
+
+
+def test_catchment_style_registered():
+    from wwnet_arcgis import symbology
+    assert symbology._STYLERS["wwn_land_use_catchments"] is symbology.style_land_use_catchments

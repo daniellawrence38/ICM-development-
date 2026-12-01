@@ -406,7 +406,8 @@ def calculate_existing_demand(arcpy, msgs: Messages, gpkg_path: str, zones_layer
                               rcodes_layer=None, rcode_field: str | None = None, use_selected: bool = True,
                               max_distance: float | None = 150.0, ground: str = "dry", region: str = "auto",
                               replace_cp_loads: bool = True, config: str | None = None, preview: bool = False,
-                              add_to_map: bool = True, split_code: str = "lower"):
+                              add_to_map: bool = True, split_code: str = "lower",
+                              polygon_cell: float | None = 5.0, polygon_gap: float | None = 10.0):
     """Existing dry weather demand from Local Planning Scheme zones (DPLH-071) and R-Codes (DPLH-070): DS 50
     loading per node as wwn_subcatchments LU-* rows + the review layer wwn_land_use (see demand_import).
     Returns the demand.Result, or None after an "ERROR:" warning (bad template / locked GeoPackage)."""
@@ -428,7 +429,9 @@ def calculate_existing_demand(arcpy, msgs: Messages, gpkg_path: str, zones_layer
     opts = dm.Options(max_distance_m=float(max_distance if max_distance is not None else 150.0),
                       ground=GROUND.get(str(ground or "dry").lower(), "dry"),
                       region=REGIONS.get(str(region or "auto").lower()),
-                      split_code="higher" if str(split_code or "lower").lower() == "higher" else "lower")
+                      split_code="higher" if str(split_code or "lower").lower() == "higher" else "lower",
+                      polygon_cell_m=max(0.0, float(polygon_cell if polygon_cell is not None else 5.0)),
+                      polygon_gap_m=max(0.0, float(polygon_gap if polygon_gap is not None else 10.0)))
     if preview:
         msgs.info("PREVIEW — nothing written.")
     sewers = di.read_sewers(gpkg_path)
@@ -492,6 +495,8 @@ def calculate_existing_demand(arcpy, msgs: Messages, gpkg_path: str, zones_layer
         try:
             with gpenv.quiet(arcpy):
                 maplayers.ensure_layer(arcpy, gpkg_path, di.LAND_USE_TABLE, msgs)
+                if stats.get("catchments"):
+                    maplayers.ensure_layer(arcpy, gpkg_path, di.CATCHMENT_TABLE, msgs)
             _show_issues_layer(arcpy, msgs, gpkg_path)
         except Exception as exc:  # noqa: BLE001
             msgs.warn(f"Could not add the {di.LAND_USE_TITLE} layer to the map: {exc}")
