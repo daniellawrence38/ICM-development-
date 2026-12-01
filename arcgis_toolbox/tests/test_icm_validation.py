@@ -277,7 +277,7 @@ def test_locked_geopackage_message(fake_arcpy, demo_gpkg, tmp_path, monkeypatch)
 
     def locked(*args, **kw):
         raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(iv, "store", locked)
+    monkeypatch.setattr(importlib.import_module("wwnet_arcgis.icm_validation"), "store", locked)
     res, m = run(a, demo_gpkg, p)
     assert res is None and "ERROR: The model GeoPackage is locked by ArcGIS Pro" in m.text("warn")
 
