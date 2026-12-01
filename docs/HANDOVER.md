@@ -669,3 +669,17 @@ J104 (4) and N0373 / T_E211 (4), E1474 / E1484 / E2061 1 each (E2061 = inlet of 
   Next for the user: install, Import Network Data -> EdenHillv10 (wet well distance 5 m, IS unticked), Export To ICM
   gravity only + report only; expect 3051 (1,559) and J5 (220) cleared.
 
+### EdenHillv12 full export (2026-12-01) and the overflow-only trace
+
+v11 import: user changed the pressure *search* distance 30 -> 5 m thinking it was the wet well distance (label said
+"main end / wet well"); label fixed (4cd8e01: "Rising main search distance (m) ..."). v12 (search 30, wet well 5):
+full export (DEM, pumps) 89 s; user: "Worked well I think, only 16 errors" (ICM; list not yet seen). Outfalls: 10
+hanging rising main discharges D_RM_* (largest D_RM_S0030035 2503 sewers, D_RM_S0030166 220 = J5 now matched) and
+terminal 3051 with 1566 sewers. Dead ends E211 3, J105/225054xxx (loop guard: intended), and E346 / E656 / E1432
+(1 each, 1.8-3.0 m from a sewer) which v9's join step DID join: possible loop-guard false positive -> asked for the
+v12 "3/4 Join dangling ends" section.
+Trace (1bfed62, agent): phase 1 BFS without overflow pipes, phase 2 through them; "via overflow only" nodes / links,
+`sewers_overflow_only`, message line 2 "... reach an outfall ONLY through an overflow pipe ...", CSV kind
+`overflow_only`; per-outfall counts exclude overflow routes. Tells "3051 really is the only way out" (PS not
+connected) from "overflow just fewer links". Toolbox 345.
+
