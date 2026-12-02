@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from qgis.core import Qgis
+from qgis.core import Qgis, QgsApplication
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QFileDialog, QMessageBox
@@ -22,6 +22,7 @@ class WWNetPlugin:
         self.toolbar = None
         self.check_dock = None
         self.assistant_dock = None
+        self.provider = None
 
     # ---------------------------------------------------------------- gui
     def _action(self, text, slot, tip=None, checkable=False):
@@ -35,7 +36,14 @@ class WWNetPlugin:
         self.actions.append(a)
         return a
 
+    def initProcessing(self):  # noqa: N802
+        from .processing.provider import WWNetProvider
+
+        self.provider = WWNetProvider()
+        QgsApplication.processingRegistry().addProvider(self.provider)
+
     def initGui(self):  # noqa: N802
+        self.initProcessing()
         self.toolbar = self.iface.addToolBar("WWNet")
         self.toolbar.setObjectName("WWNetToolbar")
         new = self._action("New model...", self.new_model, "Create an empty WWNet GeoPackage")
@@ -44,11 +52,20 @@ class WWNetPlugin:
         self.ai_action = self._action("AI assistant", self.toggle_assistant,
                                       "Claude-powered DS 50 design assistant", checkable=True)
         st = self._action("AI settings...", self.open_ai_settings)
-        for a in (new, opn, chk, self.ai_action):
+        plan = self._action("Concept planning...", self.run_concept_planning,
+                            "Plan a concept sewer scheme (Processing: Plan concept network)")
+        self._action("Create concept demo data...", self.create_demo,
+                            "Write and load a synthetic concept planning demo site")
+        self._action("Export to ICM (Ruby)...", self.export_ruby,
+                            "Write an ICM Ruby script package from a concept model")
+        for a in (new, opn, chk, plan, self.ai_action):
             self.toolbar.addAction(a)
         self.actions_by_name = {"settings": st}
 
     def unload(self):
+        if self.provider is not None:
+            QgsApplication.processingRegistry().removeProvider(self.provider)
+            self.provider = None
         for a in self.actions:
             self.iface.removePluginMenu(MENU, a)
         self.actions = []
@@ -121,6 +138,20 @@ class WWNetPlugin:
             self.iface.addDockWidget(Qt.BottomDockWidgetArea, self.check_dock)
         self.check_dock.show()
         self.check_dock.run(gpkg)
+
+    def _run_alg(self, alg_id):
+        import processing
+
+        processing.execAlgorithmDialog(alg_id)
+
+    def run_concept_planning(self):
+        self._run_alg("wwnet:plan_concept_network")
+
+    def create_demo(self):
+        self._run_alg("wwnet:create_concept_demo")
+
+    def export_ruby(self):
+        self._run_alg("wwnet:export_icm_ruby")
 
     def toggle_assistant(self, checked=None):
         if self.assistant_dock is None:

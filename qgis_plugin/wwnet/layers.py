@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsCoordinateReferenceSystem,
                        QgsDefaultValue, QgsEditorWidgetSetup, QgsFillSymbol, QgsLineSymbol,
-                       QgsMarkerSymbol, QgsPalLayerSettings, QgsProject, QgsRendererCategory,
+                       QgsMarkerSymbol, QgsPalLayerSettings, QgsProject, QgsRandomColorRamp,
+                       QgsRendererCategory,
                        QgsTextBufferSettings, QgsTextFormat, QgsVectorLayer,
                        QgsVectorLayerSimpleLabeling)
 
@@ -17,8 +18,11 @@ LOAD_ORDER = ("wwn_issues", "wwn_nodes", "wwn_sim_node_results", "wwn_pump_stati
               "wwn_results_conduits", "wwn_sim_conduit_results", "wwn_sim_compare", "wwn_rising_mains",
               "wwn_subcatchments", "wwn_pumps", "wwn_node_loads", "wwn_profile_info", "wwn_sim_runs",
               "wwn_meta")
+# Concept planning tables (written by the Plan concept network algorithm; not part of schema.ALL_TABLES). Loaded
+# after LOAD_ORDER when present, so they draw underneath the network.
+EXTRA_TABLES = ("wwn_plan_grid", "wwn_land_use_catchments", "wwn_plan_catchments", "wwn_land_use", "wwn_plan_runs")
 HIDDEN_AT_LOAD = schema.RESULT_LAYERS + ("wwn_pumps", "wwn_node_loads", "wwn_profile_info", "wwn_sim_runs",
-                                         "wwn_meta")
+                                         "wwn_meta", "wwn_plan_grid", "wwn_land_use", "wwn_plan_runs")
 
 NODE_SIZE = {"junction": 2.0, "drop_ac": 3.4, "wet_well": 3.6, "outfall": 3.6, "io_end": 2.8, "is_end": 2.8}
 
@@ -148,11 +152,49 @@ def style_issues(layer):
     _categories_point(layer, "severity", style.ISSUE)
 
 
+def _unique_values(layer, field):
+    idx = layer.fields().indexFromName(field)
+    if idx < 0:
+        return []
+    try:
+        return sorted((v for v in layer.uniqueValues(idx) if v is not None and v != ""), key=str)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def style_plan_catchments(layer):
+    sym = QgsFillSymbol.createSimple({"color": "150,150,150", "outline_color": "#333333", "outline_width": "0.5"})
+    sym.setOpacity(0.4)
+    cats = QgsCategorizedSymbolRenderer.createCategories(_unique_values(layer, "catchment_id"), sym)
+    rend = QgsCategorizedSymbolRenderer("catchment_id", cats)
+    rend.updateColorRamp(QgsRandomColorRamp())
+    layer.setRenderer(rend)
+    _label(layer, "label", is_expr=False, size=9.0)
+
+
+def style_land_use_catchments(layer):
+    layer.renderer().setSymbol(QgsFillSymbol.createSimple(
+        {"style": "no", "outline_color": "#555555", "outline_width": "0.15"}))
+    _label(layer, "label", is_expr=False, size=7.0, max_scale_denom=25000)
+
+
+def style_plan_grid(layer):
+    greys = ["#555555", "#888888", "#aaaaaa", "#cccccc"]
+    colours = {str(v): greys[i % len(greys)] for i, v in enumerate(_unique_values(layer, "source"))}
+    if colours:
+        _categories_point(layer, "source", colours, size="1.4")
+    else:
+        layer.renderer().setSymbol(QgsMarkerSymbol.createSimple(
+            {"name": "circle", "color": "#999999", "size": "1.4", "outline_style": "no"}))
+
+
 STYLERS = {"wwn_nodes": style_nodes, "wwn_conduits": style_conduits,
            "wwn_pump_stations": style_pump_stations, "wwn_rising_mains": style_rising_mains,
            "wwn_subcatchments": style_subcatchments, "wwn_results_conduits": style_design_results,
            "wwn_sim_conduit_results": style_sim_conduits, "wwn_sim_node_results": style_sim_nodes,
-           "wwn_sim_compare": style_compare, "wwn_issues": style_issues}
+           "wwn_sim_compare": style_compare, "wwn_issues": style_issues,
+           "wwn_plan_catchments": style_plan_catchments, "wwn_land_use_catchments": style_land_use_catchments,
+           "wwn_plan_grid": style_plan_grid}
 
 
 def setup_forms(layer, table):
@@ -215,7 +257,7 @@ def load_model(gpkg: str, iface=None) -> list:
     existing = {(l.customProperty(TABLE_PROP), gpkg_of(l)) for l in wwnet_layers()}
     first_load = not wwnet_layers()
     loaded = []
-    for table in LOAD_ORDER:
+    for table in LOAD_ORDER + EXTRA_TABLES:
         if table not in present or (table, gpkg) in existing:
             continue
         ident = present[table][0] or table

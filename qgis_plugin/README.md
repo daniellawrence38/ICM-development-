@@ -13,6 +13,25 @@ sewers). Targets QGIS 3.34 and 3.40 LTR.
   module is missing; with neither, the dock shows stored `wwn_issues` and the wheel install hint.
 - **AI assistant** (optional): Claude-powered chat dock that knows the DS 50 ruleset and the schema.
 
+## Concept planning
+
+Processing toolbox > **WWNet > Concept planning** (also under the WWNet menu):
+
+- **Create concept demo data**: writes a synthetic 450 ha greenfield site (DEM, land use, boundary, a wetland to
+  exclude, a Bush Forever patch to avoid, an existing outlet chamber MH_EX01) and adds it to a `WWNet concept demo`
+  group. Start here to see the workflow.
+- **Plan concept network**: proposed land use (zone text field, optional R-code field), a DEM in EPSG:7850,
+  outlet points (an id marks an existing chamber), optional Exclude (no-go) and Avoid (length x factor) polygon
+  layers. It loads the land use with DS 50 rules, routes gravity sewers over a candidate grid, adds lift / low point
+  pump stations where the depth limit or the fall requires them, sizes the pipes, and writes a WWNet GeoPackage that
+  is loaded into the project with the plan layers (`wwn_plan_catchments`, `wwn_land_use_catchments`; the grid, land
+  use review and run table are loaded hidden). With the demo data use zone field `zone`, R-code field `rcode`,
+  outlet id `outlet_id`, invert `invert`. The DEM must be EPSG:7850: reproject with Raster > Projections > Warp.
+- **Export to ICM (Ruby script)**: writes the data files and an InfoWorks ICM Ruby script for a concept model.
+
+The planning logic is in `wwnet/core/plan_*.py` (pure Python); `wwnet/processing/` only reads layers into it and
+loads the results.
+
 ## Install
 Build the zip (copies `templates/schema.sql` and `rulesets/*.toml` into the package):
 
