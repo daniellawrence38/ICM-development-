@@ -4,7 +4,7 @@ Branch: **`main`** (default; the 2026-12-01 session's `ccr-ab35c1de-f7ofm2` is m
 into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
 session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
 in `main`: continue there).
-**Start here: section 18 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
+**Start here: section 19 (concept scheme planner for QGIS + ICM Ruby import; 2026-12-02, branch `ccr-8c5b6a28-ma9sq6`), then 18 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
 UI review; 2026-12-01, branch `ccr-ab35c1de-f7ofm2`), then 17 (toolbox UI: toolsets, selection default, hover help;
 branch `ccr-a97eeae9-zf207v`), 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing
 demand from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge
@@ -894,3 +894,63 @@ Next (one step at a time):
    drawdown tests) not answered: factors use the register design flow until entered in Set Pump Run Hours.
 5. Section 16's open items still stand (16 ICM errors, E346 / E656 / E1432 join check, 3051 overflow-only trace,
    ICM Waste Water / Trade Waste events).
+
+## 19. 2026-12-02 (session `ccr-8c5b6a28-ma9sq6`): concept scheme planner (QGIS) and ICM Ruby import
+
+User: "I want to develop a plugin for arc for conceptual scheme planning. So take proposed land use, various
+constraint, environmental etc, ds50 design standards and lidar and develop an optimised network. Can use ruby scripts
+to send to infoworks." Decisions (2026-12-01): route on a **generated grid** (roads input = future enhancement);
+objective = **depth-limit rule** (gravity until a max invert depth, default 6 m, then a lift pump station; no $);
+ICM via a **UI Ruby script into a new scenario of the open network** (no ICM Exchange: the work PC cannot run .exe);
+study areas 500-3,000 ha. Then (2026-12-02): **"build this demo for QGIS"**, LiDAR = a DEM raster, **catchment
+polygons per pump station, sub-catchments per proposed access chamber**. Plan file: `/root/.claude/plans/
+i-want-to-develop-melodic-avalanche.md` (written for ArcGIS; the build moved to QGIS, core shared).
+Opus orchestrated: contract + orchestrator first, six Sonnet agents in worktrees (grid, routing, design, writer, Ruby,
+QGIS + demo), Opus integration and the fixes below. **Pure Python (no Rust change): the existing wwnet_native wheel.**
+
+Built (all in `qgis_plugin/wwnet/`; README "Concept planning" has the method):
+- `core/plan_types.py` (data contract, units), `core/plan_concept.py` (`run()`; `optimise()`), `core/raster.py`
+  (DEM: bilinear, Esri ASCII grid + .prj), `core/plan_grid.py`, `core/plan_route.py` (loads via
+  `demand.calculate` with one degenerate sewer per grid node; label-setting `lo` = lowest invert that still drains
+  within the depth limit; greedy low point PSs; `prune`), `core/plan_design.py` (top-down DS 50 design; `pipe_line`
+  = highest arrival under dips with a drop AC upstream; `arrival_cap` used by routing; `make_fall_fn`),
+  `core/plan_model.py` + `core/gpkg_tables.py` (writer: ids CP0001, intermediate ACs with Table 4.8 falls, LU rows
+  status proposed, `wwn_plan_catchments` per outlet / PS, `wwn_land_use_catchments` per AC + `catchment_id`,
+  `wwn_plan_grid`, `wwn_plan_runs`, issues source `plan`, engine DS 50 check; trunks > DN600 reported as outside
+  DS 50, not failures), `core/icm_ruby.py` (TSV + `import_to_icm.rb` + `wwnet_icm_probe.rb`; Ruby 2.4-safe; ENUMS /
+  FACTORS hashes at the top), `core/plan_demo.py` (synthetic 450 ha site), `processing/` (provider `wwnet`:
+  Plan concept network, Export to ICM (Ruby script), Create concept demo data), plugin menu / toolbar actions,
+  layer styles for the plan tables, metadata 0.2.0 (`hasProcessingProvider=yes`).
+- CI: new artifact **`wwnet-qgis-plugin`** (plugin zip) from the plugin job; engine = existing artifact
+  `wwnet_native-windows-abi3` (pip-install into QGIS's Python, OSGeo4W Shell).
+- Fixes found by running it end to end (all in the commits): routing fall estimate now includes the obvert drop at
+  DN increases, intermediate-AC falls, a 2e-5 grade margin (rounded levels read 1 in 450.16 -> DS 50 fail),
+  DN estimates from earlier rounds (DN225 below rising mains); dips between grid nodes made sewers arrive metres
+  deep -> highest-arrival pipe line + routing arrival caps; pumped rate <= 2/3 receiving capacity; sewers arriving at
+  outlets / wet wells checked against the depth limit; the optimiser diverged on large sites when re-routing with new
+  flows -> two phases (A: conservative falls + lift rounds; B: one flow-refined re-route kept only if it scores
+  better) + lift prune.
+- Results here: demo 1 PS (the basin), 0 exceedances, DS 50 703 pass / 0 fail, 0.6 s; synthetic 3,000 ha at 100 m:
+  13 PS, 0 exceedances, 6 s; at 50 m (11,000 nodes): 16 PS, 27 s.
+- Tests: plugin suite 311 passed + 1 skipped (new: test_raster, test_plan_grid / route / design / model / concept /
+  demo, test_icm_ruby incl. the generated Ruby run against a fake ICM `tests/ruby/fake_icm.rb` when `ruby` exists);
+  toolbox 405 unchanged; pyflakes clean.
+
+NOT verified (no QGIS / ICM here): the Processing dialogs and layer loading in QGIS 3.34 / 3.40 (API calls listed
+by the agent: `QgsProcessingParameterField(... type=Any)`, `block.data()` / data type names, `postProcessAlgorithm`
+instance, categorised renderers), the ICM Ruby API details (enum spellings, units with `use_user_units = false`,
+`boundary_array` form, sub-catchment x / y, `message_box` arguments, `validate` counts) -> the probe script.
+Known limits: grid routing ignores lots / roads (8-neighbour lengths up to ~8 % off); receiving existing sewer
+capacity not checked; PS / rising main sizing are placeholders (DS 51 not supplied); ICM coordinates EPSG:7850.
+
+### Where we stopped (next session starts here)
+Nothing installed by the user yet. Next, one step at a time:
+1. QGIS: install the `wwnet-qgis-plugin` zip (Install from ZIP) + the `wwnet_native-windows-abi3` wheel into QGIS's
+   Python; run **Create concept demo data**, then **Plan concept network** with the fields in its help; report the
+   messages and how the layers look (catchments, sub-catchments, pump stations).
+2. ICM: run `wwnet_icm_probe.rb` (from Export to ICM (Ruby script)) on a scratch network; paste `probe_log.txt`; fix
+   the ENUMS / FACTORS defaults in `core/icm_ruby.py` from it.
+3. ICM: `import_to_icm.rb` into a copy of the existing network (scenario Concept); validation messages.
+4. Real data: proposed land use (structure plan), DEM (reproject to EPSG:7850), constraints, outlet chamber + invert.
+5. Later: roads layer as candidate routes; ArcGIS front end for the planner (core is shared); local search on the
+   tree (excavation); DS 51 pump station rules; Ruby export for the existing Export To ICM (ArcGIS).

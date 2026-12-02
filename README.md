@@ -12,7 +12,7 @@ Wastewater network modelling for gravity sewers, pump stations and rising mains.
 | `crates/wwnet-swmm-sys` | Vendored EPA SWMM 5.2.4 C engine (built with `cc`; also linked into the `wwnet_native` wheel) |
 | `crates/wwnet-cli` | `wwnet new / check / trace / design / simulate` |
 | `crates/wwnet-py` | PyO3 `wwnet_native` abi3 wheel used by the plugin |
-| `qgis_plugin/` | QGIS plugin: model create/open, styling, check dock, AI assistant |
+| `qgis_plugin/` | QGIS plugin: model create/open, styling, check dock, AI assistant, **concept planning** (Processing: plan a proposed network from land use + DEM + constraints to DS 50 with pump stations, catchments per pump station and per access chamber, ICM Ruby export; `qgis_plugin/README.md`) |
 | `arcgis_toolbox/` | ArcGIS Pro Python toolbox (`WWNet.pyt`): same tools and assistant, shares the plugin core |
 | `templates/profiles/` | `example_residential.csv`: APPROXIMATE example diurnal profile (digitised from a screenshot), see its README |
 | `rulesets/` | `ds50_v2r4.toml` (transcribed), `ds51_TODO.toml` |

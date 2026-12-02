@@ -30,7 +30,39 @@ Processing toolbox > **WWNet > Concept planning** (also under the WWNet menu):
 - **Export to ICM (Ruby script)**: writes the data files and an InfoWorks ICM Ruby script for a concept model.
 
 The planning logic is in `wwnet/core/plan_*.py` (pure Python); `wwnet/processing/` only reads layers into it and
-loads the results.
+loads the results. It needs the `wwnet_native` wheel in QGIS's Python (capacity, model writing, the DS 50 check).
+
+**Method** (`core/plan_concept.py` runs it; `core/plan_types.py` documents the data):
+1. Candidate grid (`plan_grid`): nodes every *Grid spacing* (100 m) inside the study area and outside Exclude
+   polygons; links to the 8 neighbours with a DEM ground profile every 10 m; Avoid polygons multiply a link's
+   routing length; each outlet joins the grid nodes within 1.5 x spacing.
+2. Loads (`plan_route.grid_loads`): the proposed land use through the same DS 50 rules as Calculate Existing Demand
+   (zone rules `templates/import/dplh_land_use.toml`, R-codes, Tables 4.1-4.3), each part to its nearest grid node.
+3. Routing (`plan_route.route`): from the outlets, the lowest invert each node may have and still drain by gravity
+   within *Maximum invert depth* (6 m), with DS 50 minimum grades, AC falls and the DN step-down drops, and the dips
+   in the ground between nodes. Loaded land that cannot drain that way gets **low point pump stations** (greedy:
+   the candidate serving most load; rising main to the nearest node that drains by gravity).
+4. Design (`plan_design`): heads at minimum cover (1.2 m = DS 50 4.9 0.9 m + 0.3 m for no road design levels),
+   pipes at the minimum grade or following the ground, the highest arrival under any dip (with a drop AC upstream),
+   Table 4.8 falls and obvert matching, DN from Table 4.4 band flows and Colebrook-White at the d/D limit,
+   DN225 below rising mains and non-residential land, pumped rate <= 2/3 of the receiving sewer (4.2.1(u)). A sewer
+   deeper than the limit becomes a **lift pump station** in the next round; lifts that turn out unnecessary are
+   removed at the end. Wet wells / rising mains are placeholders until DS 51: active volume from starts per hour,
+   rising main DN from the maximum velocity, Hazen-Williams head.
+5. Output (`plan_model`): a WWNet GeoPackage (nodes `CP0001` ..., conduits `<us node>.1`, intermediate ACs at the
+   Table 4.4 maximum spacing, pump stations with duty + standby pumps, rising mains, land use rows `LU-<node>-<code>`,
+   status proposed), **`wwn_plan_catchments`** (the area draining to each outlet and pump station),
+   **`wwn_land_use_catchments`** (one sub-catchment per proposed access chamber, labelled with its R-code / use,
+   `catchment_id` = its pump station), `wwn_plan_grid` (candidate grid: ground, lowest allowed invert, source),
+   `wwn_plan_runs`, issues (source `plan`), then the engine's DS 50 design check.
+
+**To ICM**: *Export to ICM (Ruby script)* writes `<model>_ICM_ruby/` (tab-separated data files, `import_to_icm.rb`,
+`wwnet_icm_probe.rb`, README). In InfoWorks ICM: first run `wwnet_icm_probe.rb` once on a scratch network (it rolls
+everything back and writes `probe_log.txt`: field spellings and units to confirm), then open the target network and
+run `import_to_icm.rb`: it creates / switches to the scenario (default `Concept`), creates the proposed objects in
+one transaction (an existing outlet chamber is never changed), validates and writes `import_log.txt`. Sub-catchment
+population = residential ADWF x 86400 / per capita flow (180 L/p/d), so a Waste Water event at that per capita flow
+reproduces the DS 50 ADWF; non-residential is trade flow. Coordinates are EPSG:7850 (MGA2020 zone 50).
 
 ## Install
 Build the zip (copies `templates/schema.sql` and `rulesets/*.toml` into the package):
