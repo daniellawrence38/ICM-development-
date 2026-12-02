@@ -459,3 +459,12 @@ def test_pyt_parameters_and_enabling(fake_arcpy, demo_gpkg, tmp_path):
     assert tool.run(p, None) == demo_gpkg
     assert seen["icm_method"] == "ICM Exchange script" and seen["icm_database"] == "C:/m.icmm"
     assert seen["icm_group"] == "Grp"
+
+
+def test_command_line_uses_the_icm_2024_exchange_exe():
+    """The user's ICM Exchange (ICM Ultimate 2024 install folder, confirmed 2026-12-02): the line is ready to paste."""
+    launcher = r"C:\out\demo_ICM_exchange\demo_ICM_import.rb"
+    assert icm_export.command_line(launcher) == \
+        r'"C:\Program Files\Autodesk\InfoWorks ICM Ultimate 2024\ICMExchange.exe" "C:\out\demo_ICM_exchange\demo_ICM_import.rb"'
+    text = icm_export.launcher_text("m.gpkg", "C:/out/demo_ICM_exchange", "", "WWNet", "demo", "now")
+    assert r"InfoWorks ICM Ultimate 2024\ICMExchange.exe" in text.splitlines()[1]

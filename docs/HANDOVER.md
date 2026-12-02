@@ -950,15 +950,17 @@ Tests: toolbox 484, shared core 234 + 1 skipped, pyflakes clean.
 native units (m3/s flows, mm widths); multi-part boundaries (largest part only); `validate` in UI mode and the
 attribute names of validation objects; whether Exchange opens a database ICM has open; ICMExchange.exe path and
 command-line syntax (`ICMExchange.exe script.rb`; some versions want an extra product argument such as `ICM` /
-`/ICM`); ICM's embedded Ruby version; Exchange licence on the work PC; the hard "cannot run .exe" rule (section 2) -
+`/ICM`); Exchange licence on the work PC; the hard "cannot run .exe" rule (section 2) -
 ICMExchange.exe is part of the installed ICM, the user says they have access.
 
 ### Where we stopped (next session starts here)
 
 Branch `ccr-f34f04ee-mx6hsf` pushed, not merged into `main` (no PR yet). Nothing installed or run in Pro / ICM.
 Next (one step at a time):
-1. In ICM: a one-line Ruby file `puts RUBY_VERSION` via Network > Run Ruby Script; and the path of `ICMExchange.exe`
-   in the ICM 2024.5 install folder. Confirms syntax level and the exe name.
+1. Done 2026-12-02: ICM's embedded Ruby is **2.4.3** (the script's target); install folder
+   `C:\Program Files\Autodesk\Infoworks ICM Ultimate 2024\` (exe `ICMExchange.exe` in it assumed; the export prints
+   the ready-to-paste command line with it, `icm_export.ICM_EXCHANGE_EXE`). A Ruby 2.4 parser check in CI was tried
+   (`gem install parser`) and refused by the session's permission classifier: only the regex checks guard 2.4 syntax.
 2. Install the update (or merge to main first), Refresh; Export To ICM on the demo / Self Test model with method Both
    and a scratch database; run the launcher from a command prompt; paste the log (refused fields / rows) and compare
    one conduit (width), one pump (discharge), one sub-catchment (trade flow, boundary) with the ODIC import of the

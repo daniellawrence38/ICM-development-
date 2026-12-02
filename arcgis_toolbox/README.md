@@ -300,7 +300,9 @@ tab-separated tables with ICM's own field names (`hw_node`, `hw_conduit` incl. r
 `hw_head_discharge`, `hw_subcatchment` with the polygon boundary), `manifest.tsv`, the Ruby library
 `wwnet_icm_import.rb` and a launcher `<stem>_ICM_import.rb`. Run the launcher with ICM Exchange from a command prompt:
 
-    "<ICM install folder>\ICMExchange.exe" "<out folder>\<stem>_ICM_exchange\<stem>_ICM_import.rb"
+    "C:\Program Files\Autodesk\InfoWorks ICM Ultimate 2024\ICMExchange.exe" "<out folder>\<stem>_ICM_exchange\<stem>_ICM_import.rb"
+
+(the export prints this line ready to paste, with the real paths; ICM 2024 embeds Ruby 2.4.3)
 
 It opens the database given in *ICM database* (or set `WWNET_DATABASE` at the top of the launcher), creates the model
 group (*ICM model group*, default WWNet) if needed, builds a NEW network `<stem> <date time>` (no stale objects from
