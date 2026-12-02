@@ -226,16 +226,17 @@ def test_depth_exceedance_and_lift():
     d = run(grid, layout, loads, max_depth_m=6.0)
     step = 100 * (1 / 200 + M) + 0.01
     assert d.nodes[9].depth == pytest.approx(1.35 + 9 * step) and d.nodes[9].depth <= 6.0
-    assert [n for n, _ in d.exceedances] == list(range(10, 19))   # the outlet (19) is a source
+    assert [n for n, _ in d.exceedances] == list(range(10, 20))   # 10-18, then the sewer arriving at outlet 19
     assert all(dep > 6.0 for _, dep in d.exceedances)
     assert d.lift_nodes == [9]
-    assert sum(1 for i in d.issues if i["code"] == "DEPTH_EXCEEDED") == 9
+    assert sum(1 for i in d.issues if i["code"] == "DEPTH_EXCEEDED") == 10
 
 
 def test_exceedance_without_incoming_adds_no_lift():
     grid, layout, loads = line([100.0, 100.0], {0: 0.5})
     d = run(grid, layout, loads, max_depth_m=1.0)                 # the head itself is 1.35 m deep
-    assert d.exceedances == [(0, pytest.approx(1.35))]
+    # the head is too deep, and so is the sewer arriving at the outlet; a lift cannot help either
+    assert d.exceedances == [(0, pytest.approx(1.35)), (1, pytest.approx(1.35 + 100 * (1 / 200 + M)))]
     assert d.lift_nodes == []
 
 
@@ -252,7 +253,7 @@ def _ps_case(**kw):
 
 def test_pump_station_and_rising_main():
     grid, layout, loads, kw = _ps_case()
-    params = PlanParams(max_depth_m=2.0)
+    params = PlanParams(max_depth_m=3.0)        # the sewer arrives ~2.4 m deep; the wet well floor is deeper
     d = pd.design(grid, layout, loads, params, RS, manning)
     q = 12.5
     ps = d.pump_stations["PS01"]
@@ -263,6 +264,7 @@ def test_pump_station_and_rising_main():
     assert ps.floor_level == pytest.approx(ps.stop_level - 0.3)
     assert ps.wet_well_area_m2 == pytest.approx(max(360 * q / 1000 / 4 / 1.0, 1.0))
     assert d.nodes[2].invert == pytest.approx(ps.floor_level)
+    assert 100.0 - ps.floor_level > 3.0
     assert 2 not in [n for n, _ in d.exceedances]                 # wet well depth is not an exceedance
     assert ps.rm_length_m == pytest.approx(200.0)
     assert ps.rm_dn == 150

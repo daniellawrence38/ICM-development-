@@ -433,6 +433,16 @@ def design(grid, layout: Layout, loads: Loads, params: PlanParams, rs: dict, cap
             if w is not None and w in out.nodes and out.nodes[w].depth <= lim + _EPS and w not in out.lift_nodes:
                 out.lift_nodes.append(w)
 
+    for s in src_at.values():                 # sewers arriving at an outlet / wet well deeper than the limit
+        for p in incoming.get(s.node, ()):
+            if p.ds_depth > lim + _EPS:
+                out.exceedances.append((s.node, p.ds_depth))
+                out.issues.append(issue("warning", "DEPTH_EXCEEDED",
+                                        f"Sewer arrives at {s.sid} at an invert depth of {p.ds_depth:.2f} m, beyond "
+                                        f"the {lim:g} m limit", "node", s.node, xy(s.node)))
+                if out.nodes.get(p.us) is not None and out.nodes[p.us].depth <= lim + _EPS \
+                        and p.us not in out.lift_nodes:
+                    out.lift_nodes.append(p.us)
     for p in out.pipes.values():
         out.length += p.length
         out.excavation += p.length * (p.us_depth + p.ds_depth) / 2.0 * p.factor

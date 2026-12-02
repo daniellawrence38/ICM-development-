@@ -41,55 +41,73 @@ def _attempt(grid, loads, params, rs, cap, outlets, forced, flows, dns):
     return layout, design
 
 
+def _merge_estimates(design: Design, flows: dict, dns: dict) -> tuple:
+    """The larger flow / DN per node of the estimates so far and this design."""
+    flows, dns = dict(flows), dict(dns)
+    for n, q in design.flows.items():
+        if q > flows.get(n, 0.0):
+            flows[n] = q
+    for n, pipe in design.pipes.items():
+        if pipe.dn > dns.get(n, 0):
+            dns[n] = pipe.dn
+    return flows, dns
+
+
 def optimise(grid, loads: Loads, params: PlanParams, rs: dict, cap, outlets, log=None, cancelled=None,
              deadline: float | None = None) -> tuple:
-    """Route / design iterations, then a pump station prune pass. Returns (layout, design) of the best attempt.
+    """Route / design rounds, then a pump station prune pass. Returns (layout, design) of the best attempt.
 
-    Each routing estimates pipe falls from the flows of the designs so far (the larger flow per node, so DN
-    estimates only grow and the iterations settle); nodes the design finds deeper than the limit become forced lift
-    pump stations in the next routing. Finally every forced lift is tried without (most recent first) and dropped
-    when the result is no worse on unserved load and depth exceedances and has fewer pump stations."""
+    Phase A: the routing estimates every fall at the node's own DN (DN150 at 1 in 200 for most nodes: steep, so
+    safe) and each round only adds forced lift pump stations where the design went deeper than the limit, so the
+    tree hardly changes between rounds and the rounds settle. Phase B: one re-route with the falls of the design's
+    real DNs (flatter trunk grades reach further by gravity) - kept only if it scores better (no more unserved load
+    or depth exceedances, fewer pump stations / less excavation), with its own lift rounds. Last, every lift station
+    is tried without (most recent first) and dropped when nothing gets worse and a pump station goes."""
     say = log or (lambda _t: None)
     stop = cancelled or (lambda: False)
-    flows: dict = {}
-    dns: dict = {}
-    forced: list = []
+    rounds = max(1, params.max_iterations)
     best = None
+    n = 0
 
     def late():
         return deadline is not None and time.perf_counter() > deadline
 
-    for it in range(max(1, params.max_iterations)):
-        layout, design = _attempt(grid, loads, params, rs, cap, outlets, forced, flows, dns)
-        score = _score(layout, design, loads)
-        say(f"Iteration {it + 1}: {score[2]} pump station(s), {score[1]} depth exceedance(s), unserved "
-            f"GSDF {score[0]:.2f} L/s, excavation {design.excavation:,.0f} m.m")
-        if best is None or score < best[0]:
-            best = (score, layout, design, list(forced), dict(flows), dict(dns))
-        if stop():
-            raise Cancelled("cancelled during routing")
-        if late():
-            say("Time limit reached: keeping the best iteration so far.")
-            break
-        new_lifts = [n for n in design.lift_nodes if n not in forced]
-        if not design.exceedances or not new_lifts:
-            if it > 0 or not design.exceedances:
+    def lift_rounds(phase, forced, flows, dns):
+        nonlocal best, n
+        forced = list(forced)
+        result = None
+        for _ in range(rounds):
+            if stop():
+                raise Cancelled("cancelled during routing")
+            n += 1
+            layout, design = _attempt(grid, loads, params, rs, cap, outlets, forced, flows, dns)
+            score = _score(layout, design, loads)
+            say(f"Round {n} ({phase}): {score[2]} pump station(s), {score[1]} depth exceedance(s), unserved GSDF "
+                f"{score[0]:.2f} L/s, excavation {design.excavation:,.0f} m.m")
+            result = (score, layout, design, list(forced), flows, dns)
+            if best is None or score < best[0]:
+                best = result
+            new_lifts = [m for m in design.lift_nodes if m not in forced]
+            if not design.exceedances or not new_lifts or late():
                 break
-        forced.extend(new_lifts)
-        for n, q in design.flows.items():
-            if q > flows.get(n, 0.0):
-                flows[n] = q
-        for n, pipe in design.pipes.items():
-            if pipe.dn > dns.get(n, 0):
-                dns[n] = pipe.dn
+            forced.extend(new_lifts)
+        return result
+
+    lift_rounds("A", [], {}, {})
+    if not late():
+        _s, _l, des_a, forced_a, flows_a, dns_a = best
+        flows_b, dns_b = _merge_estimates(des_a, flows_a, dns_a)
+        lift_rounds("B", forced_a, flows_b, dns_b)
+    if late():
+        say("Time limit reached: keeping the best round so far.")
 
     score, layout, design, forced, flows, dns = best
     lifts = [s.node for s in layout.sources.values() if s.kind == "ps" and s.reason == "lift"]
     removed = 0
-    for n in reversed(lifts):
+    for m in reversed(lifts):
         if stop() or late():
             break
-        trial = [m for m in forced if m != n]
+        trial = [k for k in forced if k != m]
         lay2, des2 = _attempt(grid, loads, params, rs, cap, outlets, trial, flows, dns)
         s2 = _score(lay2, des2, loads)
         if (s2[0], s2[1]) <= (score[0], score[1]) and s2[2] < score[2]:

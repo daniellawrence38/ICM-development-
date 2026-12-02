@@ -568,9 +568,18 @@ def _ds50_check(nat, path: str) -> dict:
         return {"error": str(e)}
     summ = res.get("summary") or {}
     results = res.get("conduit_results") or []
-    bad = [r.get("conduit_id") for r in results if str(r.get("result", "")).lower() == "fail"]
+
+    def outside_only(r):
+        """Fails only on the DS 50 diameter rule: a trunk above DN600 (sized by Colebrook-White, outside DS 50)."""
+        fails = [c for c in r.get("checks") or () if str(c.get("result", "")).lower() == "fail"]
+        return bool(fails) and all(str(c.get("rule")) == "diameter" for c in fails)
+
+    failing = [r for r in results if str(r.get("result", "")).lower() == "fail"]
+    outside = [r for r in failing if outside_only(r)]
+    bad = [r.get("conduit_id") for r in failing if not outside_only(r)]
     return {"conduits": summ.get("conduits", len(results)), "pass": summ.get("pass", 0), "warn": summ.get("warn", 0),
-            "fail": summ.get("fail", 0), "failing": bad[:10]}
+            "fail": len(bad), "failing": bad[:10], "outside_ds50": len(outside),
+            "outside_dns": sorted({int(r.get("dn") or 0) for r in outside})}
 
 
 # ------------------------------------------------------------------ summary
@@ -610,6 +619,10 @@ def summary_lines(info: dict, params, timings: dict | None = None) -> list:
         line = f"DS 50 check: {chk.get('pass', 0)} pass, {chk.get('warn', 0)} warn, {chk.get('fail', 0)} fail"
         if chk.get("failing"):
             line += " (failing: " + ", ".join(chk["failing"]) + ")"
+        if chk.get("outside_ds50"):
+            line += (f"; {chk['outside_ds50']} trunk sewer(s) above DN600 "
+                     f"({', '.join(f'DN{d}' for d in chk.get('outside_dns', ()))}) are outside DS 50's DN150-600 "
+                     "range: sized by Colebrook-White at 2/3 full, check against the trunk sewer criteria")
         lines.append(line + ".")
     if timings:
         keys = [k for k in ("grid", "loads", "route_design", "write", "total") if k in timings]
