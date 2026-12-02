@@ -4,8 +4,8 @@ from __future__ import annotations
 import math
 import struct
 
-from qgis.core import (QgsCoordinateReferenceSystem, QgsFeatureRequest, QgsGeometry, QgsProcessingException,
-                       QgsRectangle, QgsWkbTypes)
+from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCoordinateTransformContext,
+                       QgsFeatureRequest, QgsGeometry, QgsProcessingException, QgsRectangle, QgsWkbTypes)
 
 from ..core import raster
 
@@ -83,12 +83,18 @@ _FMT = {"Byte": ("B", 1), "Int16": ("h", 2), "UInt16": ("H", 2), "Int32": ("i", 
         "Float32": ("f", 4), "Float64": ("d", 8)}
 
 
+#: Qgis.DataType integer values (for builds that expose the enum as a plain int)
+_DT_INT = {1: "Byte", 2: "UInt16", 3: "Int16", 4: "UInt32", 5: "Int32", 6: "Float32", 7: "Float64"}
+
+
 def _type_name(dt) -> str:
     n = getattr(dt, "name", None)
-    if n:
+    if isinstance(n, str) and n:
         return n
-    s = str(dt)
-    return s.rsplit(".", 1)[-1]
+    try:
+        return _DT_INT[int(dt)]
+    except (TypeError, ValueError, KeyError):
+        return str(dt).rsplit(".", 1)[-1]
 
 
 def block_values(block, dt_name: str, count: int) -> list:
@@ -114,14 +120,32 @@ def block_values(block, dt_name: str, count: int) -> list:
         return [None if (v != v or math.isinf(v) or (nd is not None and v == nd)) else float(v) for v in vals]
 
 
+def is_7850(crs, extent=None) -> bool:
+    """EPSG:7850 by its code, or a CRS read from a .prj / WKT that maps onto EPSG:7850 at the identity (< 1 cm)."""
+    if crs is None or not crs.isValid():
+        return False
+    if crs.authid() == EPSG:
+        return True
+    try:
+        tr = QgsCoordinateTransform(crs, crs7850(), QgsCoordinateTransformContext())
+        c = extent.center() if extent is not None and not extent.isEmpty() else None
+        if c is None:
+            return False
+        p = tr.transform(c)
+        return abs(p.x() - c.x()) < 0.01 and abs(p.y() - c.y()) < 0.01
+    except Exception:  # noqa: BLE001 - an impossible transform means "not EPSG:7850"
+        return False
+
+
 def read_dem(layer, extent, max_cells: int = 4_000_000, feedback=None) -> raster.Raster:
     """Raster layer (must be EPSG:7850) -> ``raster.Raster`` over ``extent`` (a QgsRectangle in EPSG:7850), resampled
     to at most ``max_cells`` cells (nearest, by the provider)."""
-    if layer.crs().authid() != EPSG:
+    if not is_7850(layer.crs(), layer.extent()):
         raise QgsProcessingException(
             f"The DEM is in {layer.crs().authid() or 'an unknown CRS'}; it must be EPSG:7850 (GDA2020 / MGA zone 50). "
             "Reproject it with Raster > Projections > Warp (Reproject), then run again.")
-    prov = layer.dataProvider()
+    # a clone: the algorithm runs on a worker thread and must not share the project layer's provider
+    prov = layer.dataProvider().clone() or layer.dataProvider()
     win = QgsRectangle(extent).intersect(layer.extent())
     if win.isEmpty() or win.width() <= 0 or win.height() <= 0:
         raise QgsProcessingException("The DEM does not cover the study area.")

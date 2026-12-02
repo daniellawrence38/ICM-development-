@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import os
 
-from qgis.core import (QgsProcessingAlgorithm, QgsProcessingException, QgsProcessingParameterFolderDestination,
-                       QgsProject, QgsRasterLayer, QgsVectorLayer)
+from qgis.core import (QgsCoordinateReferenceSystem, QgsProcessingAlgorithm, QgsProcessingException,
+                       QgsProcessingParameterFolderDestination, QgsProject, QgsRasterLayer, QgsVectorLayer)
 
 from ..core import plan_demo
 
@@ -70,6 +70,8 @@ class CreateConceptDemoAlgorithm(QgsProcessingAlgorithm):
             if not lyr.isValid():
                 feedback.reportError(f"Could not load {path}")
                 continue
+            if lyr.crs().authid() != "EPSG:7850":      # .prj / GeoJSON CRS not matched to its EPSG code
+                lyr.setCrs(QgsCoordinateReferenceSystem("EPSG:7850"))
             project.addMapLayer(lyr, False)
             group.addLayer(lyr)
         return {self.OUTPUT_FOLDER: os.path.dirname(self._paths["dem"])}

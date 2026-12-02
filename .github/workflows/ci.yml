@@ -32,6 +32,13 @@ jobs:
       - run: pip install --force-reinstall --no-index --find-links wheels wwnet_native
       - run: python -m compileall -q qgis_plugin/wwnet
       - run: pytest -q qgis_plugin/tests
+      - run: python qgis_plugin/package.py
+      # QGIS plugin zip (Plugins > Manage and Install Plugins > Install from ZIP); the engine is the separate
+      # wwnet_native-windows-abi3 wheel artifact, pip-installed into QGIS's Python
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wwnet-qgis-plugin
+          path: qgis_plugin/dist/*.zip
 
   arcgis-toolbox:
     # ArcGIS Pro toolbox: tests run against a fake arcpy; the binding/CLI parity test needs the built binary
