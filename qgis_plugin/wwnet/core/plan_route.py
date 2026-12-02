@@ -59,6 +59,18 @@ class _Fall:
     def __init__(self, fn):
         self.fn = fn
         self.cache: dict = {}
+        self.capfn = getattr(fn, "arrival_cap", None)
+        self.caps: dict = {}
+
+    def cap(self, u, v):
+        """Highest arrival invert at v of a sewer from u (None: no limit); the design module's ``arrival_cap``."""
+        if self.capfn is None:
+            return None
+        k = (u, v)
+        c = self.caps.get(k)
+        if c is None:
+            c = self.caps[k] = float(self.capfn(u, v))
+        return c
 
     def __call__(self, u, v, length):
         k = (u, v)
@@ -101,6 +113,9 @@ def _search(grid, fall, params, seeds, allowed=None):
             e = edges[ei]
             nu = nodes[u]
             length = e.length
+            arr = fall.cap(u, v) if isinstance(fall, _Fall) else None
+            if arr is not None and arr < lov - 1e-6:
+                continue                # a dip in the ground would make the sewer arrive below v's label
             cand = lov + fall(u, v, length)
             floor = nu.z - max_depth
             if cand < floor:

@@ -185,6 +185,12 @@ def _build_model(params, inputs, grid, loads, layout, design, rs, say) -> tuple:
         except KeyError:
             prof = [(0.0, a.z), (math.hypot(b.x - a.x, b.y - a.y), b.z)]
         plen = prof[-1][0] if prof else 0.0
+        # each piece keeps the pipe's grade; an intermediate AC takes the Table 4.8 fall (the design's ds_invert
+        # already includes it), so the last piece ends exactly at the design ds_invert
+        acf = (p.us_invert - p.ds_invert - p.grade * p.length) / (k - 1) if k > 1 else 0.0
+        piece_us = [p.us_invert - p.grade * p.length * i / k - i * acf for i in range(k)]
+        piece_ds = [p.us_invert - p.grade * p.length * (i + 1) / k - i * acf for i in range(k)]
+        piece_ds[-1] = p.ds_invert
         names, pts, grounds, inverts = [ids[p.us]], [(a.x, a.y)], [a.z], [p.us_invert]
         for i in range(1, k):
             f = i / k
@@ -192,7 +198,7 @@ def _build_model(params, inputs, grid, loads, layout, design, rs, say) -> tuple:
             nid = _fmt_id(params.node_prefix, counter, width)
             x, y = a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f
             z = _interp(prof, plen * f, a.z + (b.z - a.z) * f)
-            inv = p.us_invert + (p.ds_invert - p.us_invert) * f
+            inv = piece_us[i]
             names.append(nid)
             pts.append((x, y))
             grounds.append(z)
@@ -206,14 +212,14 @@ def _build_model(params, inputs, grid, loads, layout, design, rs, say) -> tuple:
         inverts.append(p.ds_invert)
         grade_in = (1.0 / p.grade) if p.grade and p.grade > 0 else None
         for i in range(k):
-            d0, d1 = grounds[i] - inverts[i], grounds[i + 1] - inverts[i + 1]
+            d0, d1 = grounds[i] - piece_us[i], grounds[i + 1] - piece_ds[i]
             note = (f"Concept: {'1 in %.0f' % grade_in if grade_in else 'flat'}, depth {d0:.2f}-{d1:.2f} m, "
                     f"flow {p.flow_lps:.1f} L/s" + (f" (pumped {p.pumped_lps:.1f})" if p.pumped_lps else ""))
             if p.flags:
                 note += f"; {', '.join(map(str, p.flags))}"
             conduits.append({"conduit_id": f"{names[i]}.1", "geom": [list(pts[i]), list(pts[i + 1])],
                              "us_node_id": names[i], "ds_node_id": names[i + 1], "dn": int(p.dn),
-                             "us_invert": _round(inverts[i]), "ds_invert": _round(inverts[i + 1]),
+                             "us_invert": _round(piece_us[i]), "ds_invert": _round(piece_ds[i]),
                              "length_m": _round(p.length / k, 3), "ks_mm": float(rs["hydraulics"]["ks_mm"]),
                              "material": "pvc", "location": "other", "sewer_type": "reticulation",
                              "status": "proposed", "data_source": "design", "notes": note})
@@ -497,7 +503,11 @@ def write(out_gpkg: str, inputs, params, grid, loads, layout, design, rs, issues
             ps_list.append({"sid": sid, "reason": src.reason or psd.reason, "duty_lps": psd.duty_lps,
                             "rm_dn": psd.rm_dn, "rm_length_m": psd.rm_length_m, "rm_velocity_mps": psd.rm_velocity_mps,
                             "static_head_m": psd.static_head_m, "friction_head_m": psd.friction_head_m})
-    max_depth = max([max(p.us_depth, p.ds_depth) for p in pipes] + [nd.depth for nd in design.nodes.values()] or [0.0])
+    # sewer depths only: a wet well floor is deeper by design (its depth is in the pump station notes)
+    wet_wells = {s.node for s in layout.sources.values() if s.kind == "ps"}
+    max_depth = max([max(p.us_depth, p.ds_depth) for p in pipes]
+                    + [nd.depth for n, nd in design.nodes.items() if n not in wet_wells] or [0.0])
+    max_ww = max([design.nodes[n].depth for n in wet_wells if n in design.nodes] or [0.0])
     rm_m = sum(r["length_m"] or 0.0 for r in model["rising_mains"])
     info = {
         "run_at": run_at, "nodes": len(model["nodes"]), "tree_nodes": len(m["tree"]),
@@ -508,7 +518,7 @@ def write(out_gpkg: str, inputs, params, grid, loads, layout, design, rs, issues
         "pump_station_list": ps_list, "rising_main_m": rm_m, "adwf_lps": adwf, "gsdf_lps": gsdf,
         "unserved_gsdf_lps": unserved_gsdf, "unserved_nodes": len(layout.unserved),
         "unserved_land_use_rows": m["unserved_rows"], "proposed_land_use_rows": len(model["subcatchments"]),
-        "excavation": design.excavation, "max_depth_m": max_depth,
+        "excavation": design.excavation, "max_depth_m": max_depth, "max_wet_well_depth_m": max_ww,
         "id_map_sizes": {"nodes": len(ids), "conduits": len(model["conduits"])}, "node_ids": dict(ids),
         "catchment_cell_m": cell,
     }
@@ -578,7 +588,9 @@ def summary_lines(info: dict, params, timings: dict | None = None) -> list:
     if b:
         lines.append("Depth (deeper end of each pipe): " + ", ".join(
             f"{k} {v['pipes']} pipes ({v['length_m']:,.0f} m)" for k, v in b.items()) +
-            f". Deepest {info.get('max_depth_m', 0.0):.1f} m (limit {params.max_depth_m:g} m).")
+            f". Deepest sewer invert {info.get('max_depth_m', 0.0):.1f} m (limit {params.max_depth_m:g} m)"
+            + (f"; deepest wet well floor {info['max_wet_well_depth_m']:.1f} m" if info.get("max_wet_well_depth_m")
+               else "") + ".")
     for p in info.get("pump_station_list", ()):
         lines.append(f"{p['sid']} ({p['reason'] or 'pump station'}): duty {p['duty_lps']:.1f} L/s, rising main "
                      f"DN{p['rm_dn']} {p['rm_length_m']:,.0f} m at {p['rm_velocity_mps']:.2f} m/s, static head "

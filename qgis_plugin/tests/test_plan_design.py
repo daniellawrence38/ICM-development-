@@ -9,6 +9,8 @@ import pytest
 from wwnet.core import native, plan_design as pd, ruleset
 from wwnet.core.plan_types import (Grid, GridEdge, GridNode, Layout, Loads, NodeLoad, PlanParams, Source)
 
+M = pd.GRADE_MARGIN          # designed grades are this much steeper than the DS 50 minimum
+
 RS = ruleset.load_ruleset()
 
 
@@ -97,12 +99,12 @@ def test_native_capacity():
 def test_flat_line_min_grade():
     grid, layout, loads = line([100.0] * 5, {0: 0.5, 1: 0.5, 2: 0.5, 3: 0.5})
     d = run(grid, layout, loads)
-    step = 100 / 200 + 0.01
+    step = 100 * (1 / 200 + M) + 0.01
     for i in range(4):
         p = d.pipes[i]
-        assert p.dn == 150 and p.grade == pytest.approx(1 / 200)
+        assert p.dn == 150 and p.grade == pytest.approx(1 / 200 + M)
         assert p.us_depth == pytest.approx(1.35 + step * i)
-        assert p.ds_depth == pytest.approx(1.35 + 0.5 + step * i)
+        assert p.ds_depth == pytest.approx(1.35 + 100 * (1 / 200 + M) + step * i)
         assert p.min_cover == pytest.approx(1.2 + step * i)
     assert d.pipes[0].flow_lps == pytest.approx(0.5) and d.pipes[3].flow_lps == pytest.approx(2.0)
     assert d.nodes[4].invert == pytest.approx(d.pipes[3].ds_invert)
@@ -135,14 +137,31 @@ def test_too_steep_drops():
     assert any(i["code"] == "STEEP_GRADE" and i["severity"] == "info" for i in d.issues)
 
 
-def test_dip_forces_steeper_grade():
+def test_dip_sets_the_arrival_and_drops_the_start():
+    """A 2 m dip mid-pipe: the sewer runs at minimum grade under the dip (highest possible arrival, so nothing
+    downstream is dragged deeper) and starts lower: a drop at the upstream AC."""
     prof = {(0, 1): [(0.0, 100.0), (50.0, 98.0), (100.0, 100.0)]}
     grid, layout, loads = line([100.0, 100.0], {0: 0.5}, profiles=prof)
     d = run(grid, layout, loads)
     p = d.pipes[0]
-    assert p.grade == pytest.approx(0.04)                     # 2 m over 50 m
+    g = 1 / 200 + M
+    assert p.grade == pytest.approx(g)
     assert p.min_cover == pytest.approx(1.2)
-    assert p.ds_invert == pytest.approx(p.us_invert - 4.0)
+    assert p.ds_invert == pytest.approx(98.0 - 1.35 - g * 50)
+    assert p.us_invert == pytest.approx(p.ds_invert + g * 100)
+    assert "DROP_AC" in p.flags
+    assert any(i["code"] == "DROP_AC" for i in d.issues)
+
+
+def test_pipe_line_and_arrival_cap():
+    prof = [(0.0, 100.0), (50.0, 98.0), (100.0, 100.0)]
+    g, start, arrive = pd.pipe_line(prof, 100.0, 98.65, 1.35, 1.2, 0.15, 0.005, 0.2)
+    assert (g, arrive) == (pytest.approx(0.005), pytest.approx(96.65 - 0.25))
+    assert start == pytest.approx(arrive + 0.5)
+    assert pd.arrival_cap(prof, 100.0, 1.2, 0.15, 0.005) == pytest.approx(96.4)
+    # falling ground: the pipe follows it at minimum cover
+    g, start, arrive = pd.pipe_line([(0.0, 100.0), (100.0, 90.0)], 100.0, 98.65, 1.35, 1.2, 0.15, 0.005, 0.2)
+    assert (g, start, arrive) == (pytest.approx(0.1), pytest.approx(98.65), pytest.approx(88.65))
 
 
 def _junction(la, lb, lj, zb=101.0):
@@ -205,7 +224,7 @@ def test_nonresidential_forces_dn225():
 def test_depth_exceedance_and_lift():
     grid, layout, loads = line([100.0] * 20, {0: 0.5})
     d = run(grid, layout, loads, max_depth_m=6.0)
-    step = 0.51
+    step = 100 * (1 / 200 + M) + 0.01
     assert d.nodes[9].depth == pytest.approx(1.35 + 9 * step) and d.nodes[9].depth <= 6.0
     assert [n for n, _ in d.exceedances] == list(range(10, 19))   # the outlet (19) is a source
     assert all(dep > 6.0 for _, dep in d.exceedances)
@@ -288,11 +307,11 @@ def test_cycle_reported():
 def test_make_fall_fn_uses_previous_flows():
     grid, layout, loads = line([100.0] * 3, {0: 1.0})
     fall = pd.make_fall_fn(grid, PlanParams(), RS, {}, loads, manning)
-    assert fall(0, 1, 100.0) == pytest.approx(100 / 200 + 0.01)
-    assert fall(1, 2, 100.0) == pytest.approx(100 / 200 + 0.01)       # no load, no flow: DN150
+    assert fall(0, 1, 100.0) == pytest.approx(100 * (1 / 200 + M) + 0.01)
+    assert fall(1, 2, 100.0) == pytest.approx(100 * (1 / 200 + M) + 0.01)       # no load, no flow: DN150
     fall2 = pd.make_fall_fn(grid, PlanParams(), RS, {0: 8.0, 1: 8.0}, loads, manning)
-    assert fall2(0, 1, 100.0) == pytest.approx(100 / 300 + 0.01)      # DN225 needed for 8 L/s
-    assert fall2(1, 2, 50.0) == pytest.approx(50 / 300 + 0.01)
+    assert fall2(0, 1, 100.0) == pytest.approx(100 * (1 / 300 + M) + 0.01)      # DN225 needed for 8 L/s
+    assert fall2(1, 2, 50.0) == pytest.approx(50 * (1 / 300 + M) + 0.01)
     loads.by_node[0].nonres_ha = 0.8
     fall3 = pd.make_fall_fn(grid, PlanParams(), RS, {}, loads, manning)
-    assert fall3(0, 1, 100.0) == pytest.approx(100 / 300 + 0.01)      # large commercial: DN225 minimum
+    assert fall3(0, 1, 100.0) == pytest.approx(100 * (1 / 300 + M) + 0.01)      # large commercial: DN225 minimum

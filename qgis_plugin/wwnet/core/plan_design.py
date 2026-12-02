@@ -14,6 +14,15 @@ from .plan_types import (LARGE_DNS, RISING_MAIN_DNS, Design, Layout, Loads, Node
                          PumpStationDesign, issue)
 
 _EPS = 1e-9
+#: designed grades are this much steeper than the DS 50 minimum, so levels rounded to 0.1 mm never read flatter
+GRADE_MARGIN = 2e-5
+#: a fall through an access chamber above this needs a drop access chamber (DS 50 Table 4.5 minimums ~0.4-0.5 m)
+DROP_AC_M = 0.5
+
+
+def n_intermediate(rs: dict, dn: int, length: float) -> int:
+    """Intermediate access chambers on a pipe longer than the DS 50 maximum AC spacing for its DN."""
+    return max(0, math.ceil(length / max_ac_spacing(rs, dn) - 1e-9) - 1)
 
 
 # ------------------------------------------------------------------ capacity
@@ -115,11 +124,52 @@ def _dn_ladder(rs: dict) -> list:
     return dns + [d for d in LARGE_DNS if d > dns[-1]]
 
 
+# ------------------------------------------------------------------ the pipe line
+
+def pipe_line(prof, L, inv_start, depth_start, c, D, s_min, g_max, extra=0.0, cover_at_end=True):
+    """(grade, start invert, arrival invert) of a sewer over the ground profile ``prof`` [(chainage, z)].
+
+    The arrival is the HIGHEST invert reachable at the downstream end: at least the minimum grade from the start
+    (``inv_start``: the incoming / minimum-cover invert), and every point at minimum cover below the ground (a dip
+    in the ground then sets the arrival, the pipe at minimum grade below the dip). The pipe then runs as high as it
+    can towards the start: grade = the steepest that stays under cover, at most ``g_max`` (DS 50 maximum grade); where
+    it cannot reach ``inv_start`` it starts lower (a fall / drop at the upstream access chamber). ``extra`` = falls at
+    intermediate ACs (m), spread along the pipe as part of the effective grade. ``depth_start`` is unused (kept for
+    the signature of callers that report it)."""
+    se = s_min + extra / L
+    pts = [(s, zs - c - D) for s, zs in prof if s > 1e-9 and (cover_at_end or s < L - 1e-6)]
+    arrive = inv_start - se * L
+    for s, w in pts:
+        arrive = min(arrive, w - se * (L - s))
+    ge = (inv_start - arrive) / L
+    for s, w in pts:
+        if s < L - 1e-6:
+            ge = min(ge, (w - arrive) / (L - s))
+    ge = max(ge, se)
+    g = min(ge - extra / L, g_max)
+    ge = g + extra / L
+    return g, arrive + ge * L, arrive
+
+
+def arrival_cap(prof, L, c, D, s_min, extra=0.0, cover_at_end=True):
+    """The highest invert a sewer can arrive at over this profile when it starts as high as it likes (the dips
+    alone): min over the profile of (ground - cover - D - minimum effective grade x the rest of the length)."""
+    se = s_min + extra / L
+    cap = float("inf")
+    for s, zs in prof:
+        if s > 1e-9 and (cover_at_end or s < L - 1e-6):
+            cap = min(cap, zs - c - D - se * (L - s))
+    return cap
+
+
 # ------------------------------------------------------------------ fall estimate for routing
 
-def make_fall_fn(grid, params: PlanParams, rs: dict, flows: dict, loads: Loads, capacity_fn):
-    """fall(u, v, length): the minimum fall of a sewer leaving u (flow from the previous design, else the node's
-    own GSDF) over ``length``: length x min grade of the DN needed + one access chamber fall."""
+def make_fall_fn(grid, params: PlanParams, rs: dict, flows: dict, loads: Loads, capacity_fn, dns: dict | None = None):
+    """fall(u, v, length): the minimum fall of a sewer leaving u over ``length``: length x the minimum grade of its
+    DN, the Table 4.8 falls at intermediate ACs, and the drop at v (Table 4.8 fall or obvert match, whichever is
+    more). The DN comes from the previous designs: their flow at the node (else the node's own GSDF) and the DN they
+    gave the pipe leaving it (``dns``: covers the DN225 minimums below rising mains and non-residential land)."""
+    dns = dns or {}
     ladder = _dn_ladder(rs)
     small = float(rs["sizing"]["small_commercial_max_ha"])
     dn_cache: dict = {}
@@ -136,17 +186,29 @@ def make_fall_fn(grid, params: PlanParams, rs: dict, flows: dict, loads: Loads, 
             dn_cache[key] = dn
         return dn
 
-    def fall(u, v, length):
+    c = params.min_cover_m
+
+    def dn_leaving(u):
         nl = loads.by_node.get(u)
         q = flows.get(u) or (nl.gsdf_lps if nl else 0.0)
         min_dn = 225 if (nl is not None and nl.nonres_ha > small) else 150
-        dn = dn_for(min_dn, q)
-        # the pipe leaving v: at least this DN; larger when the previous design carried more flow there. The design
-        # drops the outgoing invert at v by the Table 4.8 fall or by the obvert match, whichever is more.
-        qv = flows.get(v)
-        dn_v = max(dn, dn_for(min_dn, qv)) if qv else dn
-        return length * min_grade(rs, dn) + max(ac_fall(rs, dn_v, dn), (dn_v - dn) / 1000.0)
+        return max(dn_for(min_dn, q), dns.get(u, 0)), min_dn
 
+    def cap(u, v):
+        """Highest arrival invert at v of a sewer from u (dips in the ground between them)."""
+        dn, _m = dn_leaving(u)
+        e = grid.edge(u, v)
+        return arrival_cap(grid.profile(u, v), e.length, c, dn / 1000.0, min_grade(rs, dn) + GRADE_MARGIN,
+                           n_intermediate(rs, dn, e.length) * ac_fall(rs, dn, dn), cover_at_end=True)
+
+    def fall(u, v, length):
+        dn, min_dn = dn_leaving(u)
+        qv = flows.get(v)
+        dn_v = max(dn, dn_for(min_dn, qv) if qv else 0, dns.get(v, 0))
+        return (length * (min_grade(rs, dn) + GRADE_MARGIN) + n_intermediate(rs, dn, length) * ac_fall(rs, dn, dn)
+                + max(ac_fall(rs, dn_v, dn), (dn_v - dn) / 1000.0))
+
+    fall.arrival_cap = cap
     return fall
 
 
@@ -173,6 +235,7 @@ def design(grid, layout: Layout, loads: Loads, params: PlanParams, rs: dict, cap
     last_ds50 = ds50_dns(rs)[-1]
     small = float(rs["sizing"]["small_commercial_max_ha"])
     pm_dn = int(rs["hydraulics"].get("min_dn_receiving_pressure_main", 225))
+    pm_ratio = float(rs["hydraulics"].get("pressure_main_discharge_refer_ratio", 0.6667))
     c = params.min_cover_m
     out = Design(pipes={}, nodes={}, pump_stations={})
     parent = layout.parent
@@ -299,18 +362,24 @@ def design(grid, layout: Layout, loads: Loads, params: PlanParams, rs: dict, cap
                 b = p.ds_invert + p.dn / 1000.0 - D
                 if b < inv_u - _EPS:
                     inv_u, gov = b, p.us
-            g_cov = max(((inv_u - (zs - c - D)) / s for s, zs in prof if s > 0), default=0.0)
-            g = max(min_grade(rs, dn), g_cov)
+            L = e.length
+            extra = n_intermediate(rs, dn, L) * ac_fall(rs, dn, dn)
             flags: list = []
-            gmax = max_grade(rs, dn)
-            if g > gmax + _EPS:
-                inv_u = min(zs - c - D + gmax * s for s, zs in prof if s > 0)
-                g = gmax
+            g, start, arrive = pipe_line(prof, L, inv_u, z - inv_u, c, D, min_grade(rs, dn) + GRADE_MARGIN,
+                                         max_grade(rs, dn), extra, cover_at_end=True)
+            node_drop = inv_u - start
+            if node_drop > DROP_AC_M:
+                flags.append("DROP_AC")
                 gov = None
-                flags += ["DROP_AC", "STEEP_GRADE"]
+            elif node_drop > _EPS:
+                gov = None
+            if g >= max_grade(rs, dn) - _EPS:
+                flags.append("STEEP_GRADE")
+            inv_u = start
             cap = pipe_capacity(rs, dn, g, capacity_fn)
-            chosen = (dn, D, inv_u, g, inv_u - g * e.length, cap, flags, gov)
-            if q <= cap + _EPS:
+            chosen = (dn, D, inv_u, g, arrive, cap, flags, gov, node_drop)
+            # DS 50 4.2.1(u): a pumped discharge above 2/3 of the receiving sewer's capacity needs a referral
+            if q <= cap + _EPS and sum(pin) <= pm_ratio * cap + _EPS:
                 break
         else:
             dn, cap = chosen[0], chosen[5]
@@ -318,16 +387,21 @@ def design(grid, layout: Layout, loads: Loads, params: PlanParams, rs: dict, cap
             out.issues.append(issue("error", "OVER_CAPACITY",
                                     f"Flow {q:.1f} L/s exceeds the capacity {cap:.1f} L/s of the largest DN{dn}",
                                     "node", u, xy(u)))
-        dn, D, inv_u, g, ds_inv, cap, flags, gov = chosen
+        dn, D, inv_u, g, ds_inv, cap, flags, gov, node_drop = chosen
         if dn > last_ds50:
             flags.append("OUTSIDE_DS50")
             out.issues.append(issue("info", "OUTSIDE_DS50",
                                     f"DN{dn} is outside DS 50 Table 4.4 (flow {q:.1f} L/s)", "node", u, xy(u)))
+        if "DROP_AC" in flags:
+            out.issues.append(issue("info", "DROP_AC",
+                                    f"The DN{dn} pipe starts {node_drop:.2f} m below the incoming / minimum-cover "
+                                    "invert (a dip in the ground or a slope steeper than the DS 50 maximum grade): "
+                                    "drop access chamber", "node", u, xy(u)))
         if "STEEP_GRADE" in flags:
             out.issues.append(issue("info", "STEEP_GRADE",
                                     f"Ground too steep: grade limited to 1 in {1 / g:.1f} with a drop AC at the "
                                     f"upstream end of the DN{dn} pipe", "node", u, xy(u)))
-        min_cov = min(zs - (inv_u - g * s + D) for s, zs in prof)
+        min_cov = min(zs - (inv_u - (inv_u - ds_inv) * s / e.length + D) for s, zs in prof)
         pipe = Pipe(u, v, dn, inv_u, ds_inv, e.length, g, q, pumped, cap, z - inv_u, zv - ds_inv, min_cov,
                     e.factor, flags)
         out.pipes[u] = pipe

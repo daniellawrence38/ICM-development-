@@ -33,8 +33,8 @@ def _score(layout: Layout, design: Design, loads: Loads) -> tuple:
     return (round(unserved, 6), len(design.exceedances), n_ps, round(design.excavation, 3))
 
 
-def _attempt(grid, loads, params, rs, cap, outlets, forced, flows):
-    fall = plan_design.make_fall_fn(grid, params, rs, flows, loads, cap)
+def _attempt(grid, loads, params, rs, cap, outlets, forced, flows, dns):
+    fall = plan_design.make_fall_fn(grid, params, rs, flows, loads, cap, dns)
     layout = plan_route.route(grid, loads, params, fall, outlets, forced_ps=list(forced))
     layout = plan_route.prune(layout, loads)
     design = plan_design.design(grid, layout, loads, params, rs, cap)
@@ -52,6 +52,7 @@ def optimise(grid, loads: Loads, params: PlanParams, rs: dict, cap, outlets, log
     say = log or (lambda _t: None)
     stop = cancelled or (lambda: False)
     flows: dict = {}
+    dns: dict = {}
     forced: list = []
     best = None
 
@@ -59,12 +60,12 @@ def optimise(grid, loads: Loads, params: PlanParams, rs: dict, cap, outlets, log
         return deadline is not None and time.perf_counter() > deadline
 
     for it in range(max(1, params.max_iterations)):
-        layout, design = _attempt(grid, loads, params, rs, cap, outlets, forced, flows)
+        layout, design = _attempt(grid, loads, params, rs, cap, outlets, forced, flows, dns)
         score = _score(layout, design, loads)
         say(f"Iteration {it + 1}: {score[2]} pump station(s), {score[1]} depth exceedance(s), unserved "
             f"GSDF {score[0]:.2f} L/s, excavation {design.excavation:,.0f} m.m")
         if best is None or score < best[0]:
-            best = (score, layout, design, list(forced), dict(flows))
+            best = (score, layout, design, list(forced), dict(flows), dict(dns))
         if stop():
             raise Cancelled("cancelled during routing")
         if late():
@@ -78,15 +79,18 @@ def optimise(grid, loads: Loads, params: PlanParams, rs: dict, cap, outlets, log
         for n, q in design.flows.items():
             if q > flows.get(n, 0.0):
                 flows[n] = q
+        for n, pipe in design.pipes.items():
+            if pipe.dn > dns.get(n, 0):
+                dns[n] = pipe.dn
 
-    score, layout, design, forced, flows = best
+    score, layout, design, forced, flows, dns = best
     lifts = [s.node for s in layout.sources.values() if s.kind == "ps" and s.reason == "lift"]
     removed = 0
     for n in reversed(lifts):
         if stop() or late():
             break
         trial = [m for m in forced if m != n]
-        lay2, des2 = _attempt(grid, loads, params, rs, cap, outlets, trial, flows)
+        lay2, des2 = _attempt(grid, loads, params, rs, cap, outlets, trial, flows, dns)
         s2 = _score(lay2, des2, loads)
         if (s2[0], s2[1]) <= (score[0], score[1]) and s2[2] < score[2]:
             score, layout, design, forced = s2, lay2, des2, trial
