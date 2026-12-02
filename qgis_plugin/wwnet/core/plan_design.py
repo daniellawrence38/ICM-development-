@@ -141,7 +141,11 @@ def make_fall_fn(grid, params: PlanParams, rs: dict, flows: dict, loads: Loads, 
         q = flows.get(u) or (nl.gsdf_lps if nl else 0.0)
         min_dn = 225 if (nl is not None and nl.nonres_ha > small) else 150
         dn = dn_for(min_dn, q)
-        return length * min_grade(rs, dn) + ac_fall(rs, dn, dn)
+        # the pipe leaving v: at least this DN; larger when the previous design carried more flow there. The design
+        # drops the outgoing invert at v by the Table 4.8 fall or by the obvert match, whichever is more.
+        qv = flows.get(v)
+        dn_v = max(dn, dn_for(min_dn, qv)) if qv else dn
+        return length * min_grade(rs, dn) + max(ac_fall(rs, dn_v, dn), (dn_v - dn) / 1000.0)
 
     return fall
 

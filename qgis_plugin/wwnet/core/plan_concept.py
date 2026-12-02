@@ -33,6 +33,70 @@ def _score(layout: Layout, design: Design, loads: Loads) -> tuple:
     return (round(unserved, 6), len(design.exceedances), n_ps, round(design.excavation, 3))
 
 
+def _attempt(grid, loads, params, rs, cap, outlets, forced, flows):
+    fall = plan_design.make_fall_fn(grid, params, rs, flows, loads, cap)
+    layout = plan_route.route(grid, loads, params, fall, outlets, forced_ps=list(forced))
+    layout = plan_route.prune(layout, loads)
+    design = plan_design.design(grid, layout, loads, params, rs, cap)
+    return layout, design
+
+
+def optimise(grid, loads: Loads, params: PlanParams, rs: dict, cap, outlets, log=None, cancelled=None,
+             deadline: float | None = None) -> tuple:
+    """Route / design iterations, then a pump station prune pass. Returns (layout, design) of the best attempt.
+
+    Each routing estimates pipe falls from the flows of the designs so far (the larger flow per node, so DN
+    estimates only grow and the iterations settle); nodes the design finds deeper than the limit become forced lift
+    pump stations in the next routing. Finally every forced lift is tried without (most recent first) and dropped
+    when the result is no worse on unserved load and depth exceedances and has fewer pump stations."""
+    say = log or (lambda _t: None)
+    stop = cancelled or (lambda: False)
+    flows: dict = {}
+    forced: list = []
+    best = None
+
+    def late():
+        return deadline is not None and time.perf_counter() > deadline
+
+    for it in range(max(1, params.max_iterations)):
+        layout, design = _attempt(grid, loads, params, rs, cap, outlets, forced, flows)
+        score = _score(layout, design, loads)
+        say(f"Iteration {it + 1}: {score[2]} pump station(s), {score[1]} depth exceedance(s), unserved "
+            f"GSDF {score[0]:.2f} L/s, excavation {design.excavation:,.0f} m.m")
+        if best is None or score < best[0]:
+            best = (score, layout, design, list(forced), dict(flows))
+        if stop():
+            raise Cancelled("cancelled during routing")
+        if late():
+            say("Time limit reached: keeping the best iteration so far.")
+            break
+        new_lifts = [n for n in design.lift_nodes if n not in forced]
+        if not design.exceedances or not new_lifts:
+            if it > 0 or not design.exceedances:
+                break
+        forced.extend(new_lifts)
+        for n, q in design.flows.items():
+            if q > flows.get(n, 0.0):
+                flows[n] = q
+
+    score, layout, design, forced, flows = best
+    lifts = [s.node for s in layout.sources.values() if s.kind == "ps" and s.reason == "lift"]
+    removed = 0
+    for n in reversed(lifts):
+        if stop() or late():
+            break
+        trial = [m for m in forced if m != n]
+        lay2, des2 = _attempt(grid, loads, params, rs, cap, outlets, trial, flows)
+        s2 = _score(lay2, des2, loads)
+        if (s2[0], s2[1]) <= (score[0], score[1]) and s2[2] < score[2]:
+            score, layout, design, forced = s2, lay2, des2, trial
+            removed += 1
+    if removed:
+        say(f"Pump station prune: {removed} lift station(s) not needed; {score[2]} pump station(s) left, "
+            f"{score[1]} depth exceedance(s).")
+    return layout, design
+
+
 def run(inputs: PlanInputs, params: PlanParams | None = None, out_gpkg: str = "", log=None, cancelled=None,
         overwrite: bool = True, capacity_fn=None) -> PlanResult:
     """Plan a concept network and write it to ``out_gpkg`` (a new WWNet GeoPackage).
@@ -67,32 +131,10 @@ def run(inputs: PlanInputs, params: PlanParams | None = None, out_gpkg: str = ""
     stage("loads", t0)
 
     cap = capacity_fn or plan_design.native_capacity(float(rs["hydraulics"]["ks_mm"]))
-    flows: dict = {}
-    forced: list = []
-    best = None
     t0 = time.perf_counter()
-    for it in range(max(1, params.max_iterations)):
-        fall = plan_design.make_fall_fn(grid, params, rs, flows, loads, cap)
-        layout = plan_route.route(grid, loads, params, fall, inputs.outlets, forced_ps=list(forced), log=say)
-        layout = plan_route.prune(layout, loads)
-        design = plan_design.design(grid, layout, loads, params, rs, cap)
-        score = _score(layout, design, loads)
-        say(f"Iteration {it + 1}: {score[2]} pump station(s), {score[1]} depth exceedance(s), unserved "
-            f"GSDF {score[0]:.2f} L/s, excavation {design.excavation:,.0f} m.m")
-        if best is None or score < best[0]:
-            best = (score, layout, design)
-        if stop():
-            raise Cancelled("cancelled during routing")
-        if time.perf_counter() - t_all > params.time_limit_s:
-            say(f"Time limit {params.time_limit_s:g} s reached: keeping the best iteration so far.")
-            break
-        new_lifts = [n for n in design.lift_nodes if n not in forced]
-        if it > 0 and not new_lifts and design.flows == flows:
-            break
-        forced.extend(new_lifts)
-        flows = dict(design.flows)
+    layout, design = optimise(grid, loads, params, rs, cap, inputs.outlets, say, stop,
+                              deadline=t_all + params.time_limit_s)
     stage("route_design", t0)
-    _score_best, layout, design = best
 
     issues = list(grid_issues) + list(loads.issues) + list(layout.issues) + list(design.issues)
     t0 = time.perf_counter()
