@@ -24,7 +24,12 @@ cargo test --workspace
 cargo run -p wwnet-cli -- design examples/demo/demo.gpkg
 ```
 
-To build the plugin and wheel, see `qgis_plugin/README.md`.
+**Where things are.** `main` holds the current **ArcGIS Pro toolbox** (`arcgis_toolbox/`, including Export To ICM via
+ICM Exchange and Import ICM Validation); its install zip is CI's `wwnet-arcgis-bundle-win-py311` artifact (update-only:
+`wwnet-arcgis-update`). The **QGIS concept planning** work is separate, on branch `ccr-8c5b6a28-ma9sq6`, and not in
+`main`. Status and next steps: `docs/HANDOVER.md`.
+
+To build the ArcGIS bundle, see `arcgis_toolbox/README.md`; the QGIS plugin and wheel, `qgis_plugin/README.md`.
 
 ## Dynamic simulation (SWMM)
 

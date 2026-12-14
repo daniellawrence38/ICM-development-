@@ -346,7 +346,7 @@ def test_pyt_tools_parameters_and_categories(fake_arcpy):
                            "Calculate Existing Demand", "Import Diurnal Profile", "Assign Profile", "Model Settings",
                            "Check Model", "Run Design", "Run Simulation", "Trace", "Calibrate Pump Run Times",
                            "Show Simulation Run", "Compare Simulation Runs", "Plot Hydrograph",
-                           "Export To ICM",
+                           "Export To ICM", "Import ICM Validation",
                            "Pipe Capacity", "Verify Setup", "Self Test", "Update WWNet"]
     cats = {t.label: t.category for t in tools.values()}
     assert sorted(set(cats.values())) == ["1 Model", "2 Import", "2 Import\\Single steps", "3 Edit", "4 Loads",

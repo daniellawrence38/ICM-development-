@@ -262,7 +262,7 @@ def test_pyt_tool_parameters(world):
     assert t.label == "Import Network Data" and t.category == "2 Import"
     tools = [x().label for x in mod.Toolbox().tools]
     assert tools.index("Import Network Data") < tools.index("Import Sewer Data") \
-        < tools.index("Import Pressure Data") and len(tools) == 26
+        < tools.index("Import Pressure Data") and len(tools) == 27
     params = t.getParameterInfo()
     names = [p.name for p in params]
     assert len(set(names)) == len(names)

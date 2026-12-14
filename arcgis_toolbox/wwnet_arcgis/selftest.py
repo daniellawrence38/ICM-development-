@@ -132,7 +132,7 @@ def shared_native():
 
 def run(arcpy, msgs, root, out_dir=None, include_map=False, exe=None) -> dict:
     import importlib
-    from . import __version__, engine, maplayers, vendor
+    from . import __version__, engine, icm_export, maplayers, vendor
     tools_impl = importlib.import_module(__package__ + ".tools_impl")  # via sys.modules: always the live copy
 
     started = datetime.datetime.now()
@@ -326,6 +326,42 @@ def run(arcpy, msgs, root, out_dir=None, include_map=False, exe=None) -> dict:
         c.info(f"ICM export of the pump station model: rising main(s) {', '.join(mains)}, "
                f"{len(r['pumps'])} pump(s) ({', '.join(x['link_type'] for x in r['pumps'])})")
 
+    def step_exchange(c):
+        need_model()
+        ex_msgs = CapturingMessages()
+        r = tools_impl.export_icm(arcpy, ex_msgs, copy, os.path.join(out_dir, "icm_exchange"),
+                                  icm_method="ICM Exchange script")
+        for lv, text in ex_msgs.lines:          # the launcher's blank ICM database is expected here
+            if lv == "error" or (lv == "warning" and "ICM database not given" not in text):
+                (c.error if lv == "error" else c.warn)(text)
+        ex = r.get("exchange")
+        if not ex:
+            raise RuntimeError("no ICM Exchange folder was written")
+        folder = ex["folder"]
+        with open(os.path.join(folder, "manifest.tsv"), encoding="utf-8") as fh:
+            man = dict(ln.rstrip("\n").split("\t", 1) for ln in fh.read().splitlines()[1:] if "\t" in ln)
+        for key, n in (("count_hw_node", len(r["nodes"])), ("count_hw_conduit", len(r["conduits"]))):
+            if man.get(key) != str(n):
+                raise RuntimeError(f"manifest {key} = {man.get(key)!r}, exported {n}")
+        for name in ("wwnet_icm_import.rb", f"{icm_export.safe_stem(copy)}_ICM_import.rb"):
+            if not os.path.isfile(os.path.join(folder, name)):
+                raise RuntimeError(f"{name} is missing from {folder}")
+        c.info(f"ICM Exchange folder: {man.get('count_hw_node')} node(s), {man.get('count_hw_conduit')} conduit(s), "
+               "launcher and library present")
+        link = next((x for x in r["conduits"] if not x.get("_extra")), None)
+        if link is None:
+            raise RuntimeError("no gravity sewer in the export")
+        node = r["nodes"][0]["node_id"]
+        csv_path = os.path.join(folder, "selftest_ICM_validation.csv")
+        with open(csv_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("type,code,object_type,object_id,field,message\r\n"
+                     f"Error,1234,Node,{node},ground_level,Self Test node message\r\n"
+                     f"Warning,2345,Conduit,{link['us_node_id']}.{link['link_suffix']},,Self Test link message\r\n")
+        res = tools_impl.import_icm_validation(arcpy, CapturingMessages(), copy, csv_path, preview=True)
+        if res is None or len(res["issues"]) != 2 or res["unresolved"]:
+            raise RuntimeError("the hand-written validation messages were not both placed on the model")
+        c.info("Preview: a node and a link message resolved to model points (nothing written)")
+
     def step_map_add(c):
         need_model()
         state["snapshot"] = _map_snapshot(arcpy)
@@ -351,7 +387,8 @@ def run(arcpy, msgs, root, out_dir=None, include_map=False, exe=None) -> dict:
              ("simulation runs: show / compare / hydrograph", step_runs), ("model settings / assign profile", step_settings),
              ("pump station simulation", step_pump_simulation),
              ("import pump station data (demo register)", step_pump_import),
-             ("export to ICM", step_export), ("export to ICM (pump station)", step_pump_export)]
+             ("export to ICM", step_export), ("export to ICM (pump station)", step_pump_export),
+             ("ICM Exchange files (demo)", step_exchange)]
     if include_map:
         steps += [("map: add model to map", step_map_add), ("map: trace with selection", step_map_trace),
                   ("map: remove added layers", step_map_remove)]

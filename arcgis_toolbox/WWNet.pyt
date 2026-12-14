@@ -1089,9 +1089,10 @@ class PlotHydrograph(_Tool):
 
 class ExportToICM(_Tool):
     label = "Export To ICM"
-    description = ("Write the model's nodes, gravity sewers, rising mains and pumps with InfoWorks ICM field names "
-                   "(file geodatabase + CSV + field-mapping notes) for ICM's Open Data Import Centre, and report "
-                   "which sewers have no path to an outfall (and why).")
+    description = ("Write the model's nodes, gravity sewers, rising mains, pumps and sub-catchments for InfoWorks ICM: "
+                   "an ICM Exchange folder (tables + a Ruby launcher that builds the network) and / or a file "
+                   "geodatabase + CSV for the Open Data Import Centre, and report which sewers have no path to an "
+                   "outfall (and why).")
     category = CAT_EXPORT
 
     def getParameterInfo(self):
@@ -1105,13 +1106,60 @@ class ExportToICM(_Tool):
                 _p("gravity_only", "Gravity sewers only (wet wells as outfalls)",
                    "GPBoolean", required=False, default=False),
                 _p("report_only", "Connectivity report only (no ICM files)",
-                   "GPBoolean", required=False, default=False), _model_out()]
+                   "GPBoolean", required=False, default=False),
+                _p("icm_method", "ICM import method", "GPString", required=False, default=ie.ICM_METHODS[0],
+                   values=ie.ICM_METHODS, category="ICM Exchange"),
+                _p("icm_database", "ICM database (optional)", "GPString", required=False, category="ICM Exchange"),
+                _p("icm_group", "ICM model group", "GPString", required=False, default="WWNet",
+                   category="ICM Exchange"), _model_out()]
+
+    def update(self, p):
+        from wwnet_arcgis import icm_export as ie
+        exchange = p.text("icm_method", ie.ICM_METHODS[0]) != ie.METHOD_ODIC
+        for name in ("icm_database", "icm_group"):
+            p[name].enabled = exchange
 
     def run(self, p, msgs):
         path = p.text("gpkg")
         impl.export_icm(arcpy, msgs, path, p.text("out_folder"),
                         p.text("out_sr") or "GDA2020 / MGA zone 50 (EPSG:7850)", dem=p.text("dem"),
-                        gravity_only=p.flag("gravity_only"), report_only=p.flag("report_only"))
+                        gravity_only=p.flag("gravity_only"), report_only=p.flag("report_only"),
+                        icm_method=p.text("icm_method") or "Both", icm_database=p.text("icm_database") or "",
+                        icm_group=p.text("icm_group") or "WWNet")
+        return path
+
+
+class ImportICMValidation(_Tool):
+    label = "Import ICM Validation"
+    description = ("Put the validation messages of an ICM Exchange import on the model's Issues layer. Run the "
+                   "launcher written by Export To ICM (method ICM Exchange script); ICM writes "
+                   "<name>_ICM_validation.csv into the same folder. Each message is placed at its node, sewer, "
+                   "rising main, pump or sub-catchment (source 'icm' in the Issues layer; importing again replaces "
+                   "the earlier messages, other issues are kept). Tick 'Preview only' to check without writing.")
+    category = CAT_EXPORT
+
+    def getParameterInfo(self):
+        return [_model_param(),
+                _p("csv_path", "ICM validation file (.csv)", "DEFile", filetype=["csv"]),
+                _p("preview", "Preview only (write nothing)", "GPBoolean", required=False, default=False),
+                _p("show_layer", "Show the Issues layer on the map", "GPBoolean", required=False, default=True),
+                _model_out()]
+
+    def check(self, p):
+        path = p.text("csv_path")
+        if not path:
+            return
+        if not path.lower().endswith("_icm_validation.csv"):
+            p["csv_path"].setWarningMessage("This is not an '<name>_ICM_validation.csv' file written by the ICM "
+                                            "Exchange script.")
+        elif not os.path.isfile(os.path.join(os.path.dirname(path), "hw_node.tsv")):
+            p["csv_path"].setWarningMessage("hw_node.tsv is not next to this file: ICM ids cannot be mapped to the "
+                                            "model. Keep the validation file in the ICM Exchange folder.")
+
+    def run(self, p, msgs):
+        path = p.text("gpkg")
+        impl.import_icm_validation(arcpy, msgs, path, p.text("csv_path"), p.flag("preview"),
+                                   p.flag("show_layer", True))
         return path
 
 
@@ -1216,6 +1264,6 @@ class Toolbox(object):
                       CalculateExistingDemand, ImportDiurnalProfile, AssignProfile, ModelSettings,  # 4 Loads
                       CheckModel, RunDesign, RunSimulation, Trace, CalibratePumpRunTimes,          # 5 Analysis
                       ShowSimulationRun, CompareSimulationRuns, PlotHydrograph,                    # 6 Results
-                      ExportToICM,                                                                 # 7 Export
+                      ExportToICM, ImportICMValidation,                                            # 7 Export
                       PipeCapacity,
                       VerifySetup, SelfTest, UpdateWWNet]

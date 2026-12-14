@@ -51,6 +51,8 @@ jobs:
       - run: python -m py_compile arcgis_toolbox/WWNet.pyt
       - run: python -m compileall -q arcgis_toolbox/wwnet_arcgis
       - run: python -m pyflakes arcgis_toolbox/WWNet.pyt arcgis_toolbox/wwnet_arcgis
+      # InfoWorks ICM Ruby scripts: syntax check (the runner's Ruby also runs them against tests/ruby/fake_icm.rb)
+      - run: for f in arcgis_toolbox/icm_ruby/*.rb; do ruby -c "$f"; done
       - run: pytest -q arcgis_toolbox/tests
         env:
           WWNET_EXE: ${{ github.workspace }}/target/debug/wwnet

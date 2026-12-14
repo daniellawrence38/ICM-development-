@@ -231,6 +231,10 @@ class FakePointGeometry:
         assert hasattr(pt, "X") and hasattr(pt, "Y"), "fake arcpy: PointGeometry needs an arcpy.Point"
         self.firstPoint, self.spatialReference = pt, spatial_reference
 
+    def projectAs(self, sr, transformation=None):
+        dx, dy = getattr(sr, "shift", (0.0, 0.0))        # a fake sr may carry shift=(dx, dy); else unchanged
+        return FakePointGeometry(NS(X=self.firstPoint.X + dx, Y=self.firstPoint.Y + dy), sr)
+
 
 class FakePolyline:
     """arcpy.Polyline stand-in (strict: an Array of 2+ Points)."""
@@ -244,6 +248,10 @@ class FakePolyline:
 
     def getPart(self, i):
         return _Part(self.points)
+
+    def projectAs(self, sr, transformation=None):
+        dx, dy = getattr(sr, "shift", (0.0, 0.0))
+        return FakePolyline([NS(X=p.X + dx, Y=p.Y + dy) for p in self.points], sr)
 
 
 class _SrcCursor(_MemCursor):
@@ -287,6 +295,13 @@ class FakePolygon:
         ring = [(p.X, p.Y) for p in self.pts]
         self.partCount, self.isEmpty, self.area = 1, False, _ring_area(ring)
         self.labelPoint = NS(X=sum(xs) / len(xs), Y=sum(ys) / len(ys))
+
+    def getPart(self, i):                      # a ring comes back closed, as in Pro
+        return _Part(list(self.pts) + [self.pts[0]])
+
+    def projectAs(self, sr, transformation=None):
+        dx, dy = getattr(sr, "shift", (0.0, 0.0))
+        return FakePolygon([NS(X=p.X + dx, Y=p.Y + dy) for p in self.pts], sr)
 
 
 class FakeEditor:
