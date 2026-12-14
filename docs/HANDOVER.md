@@ -1,16 +1,20 @@
-Branch: **`main`** (default; the 2026-12-01 session's `ccr-ab35c1de-f7ofm2` is merged into it by PR, section 18; the
-2026-12-01 UI session's `ccr-a97eeae9-zf207v` before it, section 17; the
-2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m` is merged
-into it by PR, section 16; the 2026-11-26 session's `ccr-f18eb556-rbdbtr` before it, section 15; the 2026-11-25
-session's `ccr-153a547e-mtrc3t`, section 14). Earlier history: sections 2-12 (all older branches are contained
-in `main`: continue there).
+Branch: **`main`** (default). It holds the **latest ArcGIS Pro toolbox**: the 2026-12-01/02 ICM Exchange session
+`ccr-f34f04ee-mx6hsf` (section 19, tip `7ccacdc`) is merged into it (2026-12-14 tidy-up); the 2026-12-01 session's
+`ccr-ab35c1de-f7ofm2` before it, section 18; the 2026-12-01 UI session's `ccr-a97eeae9-zf207v`, section 17; the
+2026-11-26/27 + 12-01 session's `claude/icm-conduit-outfall-errors-hi5c7m`, section 16; `ccr-f18eb556-rbdbtr`,
+section 15; `ccr-153a547e-mtrc3t`, section 14. Earlier history: sections 2-12 (all older branches are contained in
+`main`: continue there).
+**Separate, NOT in `main`: QGIS concept planning** (QGIS plugin only: `qgis_plugin/wwnet/core/plan_*`, Processing
+provider, `core/icm_ruby.py`) lives on branch **`ccr-8c5b6a28-ma9sq6`** (forked from `main` at `b796b9e`, its own
+handover "section 19" on that branch). It touches no ArcGIS toolbox file. Keep it out of `main` until the user decides
+to bring it in; when it is merged, renumber its handover section (20) and resolve `README.md` / `ci.yml` / this file.
 **Start here: section 19 (ICM Exchange: Export To ICM writes TSV + a Ruby script that builds the ICM network and
-validates it, no ODIC; Import ICM Validation; branch `ccr-f34f04ee-mx6hsf`, NOT yet merged into `main`), then 18
+validates it, no ODIC; Import ICM Validation; merged into `main`), then 18
 (sub-catchment polygons + labels for ICM; pump run time calibration tools; aligned with the
-UI review; 2026-12-01, branch `ccr-ab35c1de-f7ofm2`), then 17 (toolbox UI: toolsets, selection default, hover help;
-branch `ccr-a97eeae9-zf207v`), 16 (gravity connectivity to outfalls, where we stopped on EdenHill), 15 (existing
-demand from land use), 14 (pump station register import), 13 (antivirus, assistant removed), 12 (what the merge
-changed) and 11.** Section 5's Category column predates the toolsets of section 17.
+UI review), then 17 (toolbox UI: toolsets, selection default, hover help), 16 (gravity connectivity to outfalls,
+where we stopped on EdenHill), 15 (existing demand from land use), 14 (pump station register import), 13 (antivirus,
+assistant removed), 12 (what the merge changed) and 11.** Section 5's Category column predates the toolsets of
+section 17.
 **Session workflow (from 2026-11-25):** `main` holds the latest working code (created at 0b59caa; the user is
 setting it as the GitHub default branch, replacing `ccr-974cdaeb-c682le`). New sessions start from `main` in the
 personal cloud environment `ICM-development-`, whose setup script builds `.venv` (pytest, pyflakes, maturin,
@@ -955,13 +959,14 @@ ICMExchange.exe is part of the installed ICM, the user says they have access.
 
 ### Where we stopped (next session starts here)
 
-Branch `ccr-f34f04ee-mx6hsf` pushed, not merged into `main` (no PR yet). Nothing installed or run in Pro / ICM.
+Branch `ccr-f34f04ee-mx6hsf` (tip `7ccacdc`) merged into `main` on 2026-12-14. Its CI-built bundle
+(`wwnet-arcgis-bundle-win-py311`, run 46777069708) is the current ArcGIS install. Nothing installed or run in Pro / ICM yet.
 Next (one step at a time):
 1. Done 2026-12-02: ICM's embedded Ruby is **2.4.3** (the script's target); install folder
    `C:\Program Files\Autodesk\Infoworks ICM Ultimate 2024\` (exe `ICMExchange.exe` in it assumed; the export prints
    the ready-to-paste command line with it, `icm_export.ICM_EXCHANGE_EXE`). A Ruby 2.4 parser check in CI was tried
    (`gem install parser`) and refused by the session's permission classifier: only the regex checks guard 2.4 syntax.
-2. Install the update (or merge to main first), Refresh; Export To ICM on the demo / Self Test model with method Both
+2. Install the update (from `main`), Refresh; Export To ICM on the demo / Self Test model with method Both
    and a scratch database; run the launcher from a command prompt; paste the log (refused fields / rows) and compare
    one conduit (width), one pump (discharge), one sub-catchment (trade flow, boundary) with the ODIC import of the
    same export. Fix names / units in `icm_export` (and the contract + fake) as the log says.
